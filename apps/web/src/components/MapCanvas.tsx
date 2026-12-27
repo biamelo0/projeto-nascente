@@ -1,6 +1,20 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
 import { Layers, Mountain, Waves, Trees, Droplets } from 'lucide-react';
+import {
+  LAND_USE_CATALOG,
+  type ProjectDetailDto,
+  type SimulationFrameDto,
+} from '@nascente/shared-types';
+import {
+  bboxToImageCoordinates,
+  drawInterpolatedFloodCanvas,
+  getDepthBand,
+  locateCellAtLngLat,
+  renderLandUseDataUrl,
+  renderReliefDataUrl,
+  unpackFrameDepthGrid,
+} from '../utils/map-rendering';
 import { DepthLegend } from './DepthLegend';
 
 export interface LayerVisibility {
@@ -14,6 +28,22 @@ interface MapCanvasProps {
   darkMode: boolean;
   layers: LayerVisibility;
   onToggleLayer: (layer: keyof LayerVisibility) => void;
+  project: ProjectDetailDto | null;
+  frames: SimulationFrameDto[];
+  playhead: number;
+  animationPhase: number;
+  selectedRestorationPlanId: string | null;
+  isDrawingRestoration: boolean;
+  draftPolygonPoints: Array<[number, number]>;
+  onAddDraftPoint: (point: [number, number]) => void;
+}
+
+interface CellInspection {
+  elevationMeters: number;
+  landUseLabel: string;
+  curveNumber: number;
+  depthMeters: number;
+  severityLabel: string | null;
 }
 
 function buildBasemapStyle(darkMode: boolean): maplibregl.StyleSpecification {
@@ -40,19 +70,101 @@ function buildBasemapStyle(darkMode: boolean): maplibregl.StyleSpecification {
         type: 'raster',
         source: 'osm',
         paint: {
-          'raster-opacity': darkMode ? 0.52 : 0.85,
-          'raster-saturation': darkMode ? -0.45 : -0.15,
-          'raster-brightness-max': darkMode ? 0.65 : 1,
+          'raster-opacity': darkMode ? 0.35 : 0.62,
+          'raster-saturation': darkMode ? -0.6 : -0.35,
+          'raster-brightness-max': darkMode ? 0.55 : 0.96,
         },
       },
     ],
   };
 }
 
-export function MapCanvas({ darkMode, layers, onToggleLayer }: MapCanvasProps) {
+export function MapCanvas({
+  darkMode,
+  layers,
+  onToggleLayer,
+  project,
+  frames,
+  playhead,
+  animationPhase,
+  selectedRestorationPlanId,
+  isDrawingRestoration,
+  draftPolygonPoints,
+  onAddDraftPoint,
+}: MapCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const floodCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
+  const [styleRevision, setStyleRevision] = useState(0);
   const [layersOpen, setLayersOpen] = useState(true);
+  const [inspection, setInspection] = useState<CellInspection | null>(null);
+
+  const reliefUrl = useMemo(() => {
+    if (!project?.grid || !project.elevationMeters) return null;
+    return renderReliefDataUrl(project.grid, project.elevationMeters);
+  }, [project?.grid, project?.elevationMeters]);
+
+  const landUseUrl = useMemo(() => {
+    if (!project?.grid || !project.landUseGrid) return null;
+    return renderLandUseDataUrl(project.grid, project.landUseGrid);
+  }, [project?.grid, project?.landUseGrid]);
+
+  const unpackedFrames = useMemo(() => {
+    if (!project?.grid || frames.length === 0) return [];
+    const cellCount = project.grid.rows * project.grid.cols;
+    return frames.map((frame) => unpackFrameDepthGrid(frame, cellCount));
+  }, [project?.grid, frames]);
+
+  const restorationPlansGeoJson = useMemo(() => {
+    const plans = project?.restorationPlans ?? [];
+    return {
+      type: 'FeatureCollection' as const,
+      features: plans.map((plan) => ({
+        type: 'Feature' as const,
+        properties: {
+          id: plan.id,
+          name: plan.name,
+          isSelected: plan.id === selectedRestorationPlanId,
+        },
+        geometry: plan.areaGeoJson,
+      })),
+    };
+  }, [project?.restorationPlans, selectedRestorationPlanId]);
+
+  const draftGeoJson = useMemo(() => {
+    const features: Array<Record<string, unknown>> = [];
+    for (let i = 0; i < draftPolygonPoints.length; i++) {
+      features.push({
+        type: 'Feature',
+        properties: { kind: 'vertex', index: i },
+        geometry: { type: 'Point', coordinates: draftPolygonPoints[i] },
+      });
+    }
+    if (draftPolygonPoints.length >= 2) {
+      features.push({
+        type: 'Feature',
+        properties: { kind: 'line' },
+        geometry: {
+          type: 'LineString',
+          coordinates:
+            draftPolygonPoints.length >= 3
+              ? [...draftPolygonPoints, draftPolygonPoints[0]]
+              : draftPolygonPoints,
+        },
+      });
+    }
+    if (draftPolygonPoints.length >= 3) {
+      features.push({
+        type: 'Feature',
+        properties: { kind: 'polygon' },
+        geometry: {
+          type: 'Polygon',
+          coordinates: [[...draftPolygonPoints, draftPolygonPoints[0]]],
+        },
+      });
+    }
+    return { type: 'FeatureCollection' as const, features };
+  }, [draftPolygonPoints]);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -60,13 +172,17 @@ export function MapCanvas({ darkMode, layers, onToggleLayer }: MapCanvasProps) {
     const map = new maplibregl.Map({
       container: containerRef.current,
       style: buildBasemapStyle(darkMode),
-      center: [-46.6333, -23.5505],
-      zoom: 12,
+      center: [-46.646, -23.5565],
+      zoom: 13.5,
       attributionControl: { compact: true },
     });
 
     map.addControl(new maplibregl.NavigationControl({ showCompass: true }), 'top-right');
     map.addControl(new maplibregl.ScaleControl({ maxWidth: 110, unit: 'metric' }), 'bottom-right');
+
+    map.on('style.load', () => {
+      setStyleRevision((rev) => rev + 1);
+    });
 
     mapRef.current = map;
 
@@ -77,9 +193,365 @@ export function MapCanvas({ darkMode, layers, onToggleLayer }: MapCanvasProps) {
   }, []);
 
   useEffect(() => {
-    if (!mapRef.current) return;
-    mapRef.current.setStyle(buildBasemapStyle(darkMode));
+    const map = mapRef.current;
+    if (!map) return;
+    map.setStyle(buildBasemapStyle(darkMode));
   }, [darkMode]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !project?.grid) return;
+    const [minLng, minLat, maxLng, maxLat] = project.grid.bbox;
+    map.fitBounds(
+      [
+        [minLng, minLat],
+        [maxLng, maxLat],
+      ],
+      { padding: 52, duration: 700 },
+    );
+  }, [project?.id, project?.grid]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    const floodCanvas = floodCanvasRef.current;
+    if (!map || !map.isStyleLoaded() || !floodCanvas) return;
+
+    const layerIds = [
+      'nascente-draft-points',
+      'nascente-draft-line',
+      'nascente-draft-fill',
+      'nascente-restoration-outline',
+      'nascente-restoration-fill',
+      'nascente-flood',
+      'nascente-rivers-glow',
+      'nascente-rivers',
+      'nascente-boundary',
+      'nascente-landuse',
+      'nascente-relief',
+    ];
+    for (const id of layerIds) {
+      if (map.getLayer(id)) map.removeLayer(id);
+    }
+
+    const sourceIds = [
+      'nascente-draft',
+      'nascente-restoration',
+      'nascente-flood',
+      'nascente-rivers',
+      'nascente-boundary',
+      'nascente-landuse',
+      'nascente-relief',
+    ];
+    for (const id of sourceIds) {
+      if (map.getSource(id)) map.removeSource(id);
+    }
+
+    if (!project?.grid) return;
+    const coords = bboxToImageCoordinates(project.grid.bbox);
+
+    if (reliefUrl) {
+      map.addSource('nascente-relief', {
+        type: 'image',
+        url: reliefUrl,
+        coordinates: coords,
+      });
+      map.addLayer({
+        id: 'nascente-relief',
+        type: 'raster',
+        source: 'nascente-relief',
+        layout: { visibility: layers.relief ? 'visible' : 'none' },
+        paint: { 'raster-opacity': 0.88, 'raster-resampling': 'linear' },
+      });
+    }
+
+    if (landUseUrl) {
+      map.addSource('nascente-landuse', {
+        type: 'image',
+        url: landUseUrl,
+        coordinates: coords,
+      });
+      map.addLayer({
+        id: 'nascente-landuse',
+        type: 'raster',
+        source: 'nascente-landuse',
+        layout: { visibility: layers.landUse ? 'visible' : 'none' },
+        paint: { 'raster-opacity': 0.52, 'raster-resampling': 'linear' },
+      });
+    }
+
+    if (project.boundaryGeoJson) {
+      map.addSource('nascente-boundary', {
+        type: 'geojson',
+        data: project.boundaryGeoJson as unknown as maplibregl.GeoJSONSourceSpecification['data'],
+      });
+      map.addLayer({
+        id: 'nascente-boundary',
+        type: 'line',
+        source: 'nascente-boundary',
+        paint: {
+          'line-color': darkMode ? '#6ee7b7' : '#1b5e3c',
+          'line-width': 2,
+          'line-dasharray': [4, 2],
+        },
+      });
+    }
+
+    if (project.riversGeoJson) {
+      map.addSource('nascente-rivers', {
+        type: 'geojson',
+        data: project.riversGeoJson as unknown as maplibregl.GeoJSONSourceSpecification['data'],
+      });
+      map.addLayer({
+        id: 'nascente-rivers-glow',
+        type: 'line',
+        source: 'nascente-rivers',
+        layout: {
+          visibility: layers.rivers ? 'visible' : 'none',
+          'line-cap': 'round',
+          'line-join': 'round',
+        },
+        paint: {
+          'line-color': darkMode ? '#0ea5e9' : '#bae6fd',
+          'line-width': 6.5,
+          'line-opacity': 0.45,
+        },
+      });
+      map.addLayer({
+        id: 'nascente-rivers',
+        type: 'line',
+        source: 'nascente-rivers',
+        layout: {
+          visibility: layers.rivers ? 'visible' : 'none',
+          'line-cap': 'round',
+          'line-join': 'round',
+        },
+        paint: {
+          'line-color': darkMode ? '#38bdf8' : '#0369a1',
+          'line-width': 2.6,
+          'line-opacity': 0.95,
+        },
+      });
+    }
+
+    map.addSource('nascente-flood', {
+      type: 'canvas',
+      canvas: floodCanvas,
+      coordinates: coords,
+      animate: true,
+    });
+    map.addLayer({
+      id: 'nascente-flood',
+      type: 'raster',
+      source: 'nascente-flood',
+      layout: { visibility: layers.flood ? 'visible' : 'none' },
+      paint: {
+        'raster-opacity': 0.94,
+        'raster-resampling': 'linear',
+        'raster-fade-duration': 0,
+      },
+    });
+
+    map.addSource('nascente-restoration', {
+      type: 'geojson',
+      data: restorationPlansGeoJson as unknown as maplibregl.GeoJSONSourceSpecification['data'],
+    });
+    map.addLayer({
+      id: 'nascente-restoration-fill',
+      type: 'fill',
+      source: 'nascente-restoration',
+      paint: {
+        'fill-color': '#16a34a',
+        'fill-opacity': ['case', ['boolean', ['get', 'isSelected'], false], 0.34, 0.18],
+      },
+    });
+    map.addLayer({
+      id: 'nascente-restoration-outline',
+      type: 'line',
+      source: 'nascente-restoration',
+      paint: {
+        'line-color': ['case', ['boolean', ['get', 'isSelected'], false], '#14532d', '#15803d'],
+        'line-width': ['case', ['boolean', ['get', 'isSelected'], false], 3, 1.8],
+      },
+    });
+
+    map.addSource('nascente-draft', {
+      type: 'geojson',
+      data: draftGeoJson as unknown as maplibregl.GeoJSONSourceSpecification['data'],
+    });
+    map.addLayer({
+      id: 'nascente-draft-fill',
+      type: 'fill',
+      source: 'nascente-draft',
+      filter: ['==', ['get', 'kind'], 'polygon'],
+      paint: { 'fill-color': '#22c55e', 'fill-opacity': 0.35 },
+    });
+    map.addLayer({
+      id: 'nascente-draft-line',
+      type: 'line',
+      source: 'nascente-draft',
+      filter: ['==', ['get', 'kind'], 'line'],
+      paint: { 'line-color': '#15803d', 'line-width': 2.5, 'line-dasharray': [2, 2] },
+    });
+    map.addLayer({
+      id: 'nascente-draft-points',
+      type: 'circle',
+      source: 'nascente-draft',
+      filter: ['==', ['get', 'kind'], 'vertex'],
+      paint: {
+        'circle-radius': 5,
+        'circle-color': '#ffffff',
+        'circle-stroke-color': '#15803d',
+        'circle-stroke-width': 2.5,
+      },
+    });
+  }, [
+    styleRevision,
+    project?.id,
+    project?.grid,
+    project?.boundaryGeoJson,
+    project?.riversGeoJson,
+    reliefUrl,
+    landUseUrl,
+    darkMode,
+  ]);
+
+  useEffect(() => {
+    const canvas = floodCanvasRef.current;
+    if (!canvas || !project?.grid) return;
+
+    if (unpackedFrames.length === 0) {
+      drawInterpolatedFloodCanvas(canvas, project.grid, null, null, 0, 0);
+    } else {
+      const maxIdx = unpackedFrames.length - 1;
+      const clamped = Math.max(0, Math.min(maxIdx, playhead));
+      const idxA = Math.floor(clamped);
+      const idxB = Math.min(maxIdx, idxA + 1);
+      const frac = clamped - idxA;
+      drawInterpolatedFloodCanvas(
+        canvas,
+        project.grid,
+        unpackedFrames[idxA],
+        unpackedFrames[idxB],
+        frac,
+        animationPhase,
+      );
+    }
+
+    mapRef.current?.triggerRepaint();
+  }, [project?.grid, unpackedFrames, playhead, animationPhase, styleRevision]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !map.isStyleLoaded()) return;
+    const restorationSource = map.getSource('nascente-restoration') as
+      | maplibregl.GeoJSONSource
+      | undefined;
+    if (restorationSource) {
+      restorationSource.setData(
+        restorationPlansGeoJson as unknown as Parameters<maplibregl.GeoJSONSource['setData']>[0],
+      );
+    }
+  }, [restorationPlansGeoJson]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !map.isStyleLoaded()) return;
+    const draftSource = map.getSource('nascente-draft') as maplibregl.GeoJSONSource | undefined;
+    if (draftSource) {
+      draftSource.setData(
+        draftGeoJson as unknown as Parameters<maplibregl.GeoJSONSource['setData']>[0],
+      );
+    }
+  }, [draftGeoJson]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !map.isStyleLoaded()) return;
+    const setVis = (layerId: string, visible: boolean) => {
+      if (map.getLayer(layerId)) {
+        map.setLayoutProperty(layerId, 'visibility', visible ? 'visible' : 'none');
+      }
+    };
+    setVis('nascente-relief', layers.relief);
+    setVis('nascente-landuse', layers.landUse);
+    setVis('nascente-rivers', layers.rivers);
+    setVis('nascente-rivers-glow', layers.rivers);
+    setVis('nascente-flood', layers.flood);
+  }, [layers, styleRevision]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    map.getCanvas().style.cursor = isDrawingRestoration ? 'crosshair' : '';
+
+    const handleClick = (e: maplibregl.MapMouseEvent) => {
+      if (!isDrawingRestoration) return;
+      onAddDraftPoint([
+        Number(e.lngLat.lng.toFixed(6)),
+        Number(e.lngLat.lat.toFixed(6)),
+      ]);
+    };
+
+    map.on('click', handleClick);
+    return () => {
+      map.off('click', handleClick);
+      if (map.getCanvas()) {
+        map.getCanvas().style.cursor = '';
+      }
+    };
+  }, [isDrawingRestoration, onAddDraftPoint]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const handleMouseMove = (e: maplibregl.MapMouseEvent) => {
+      if (!project?.grid || !project.elevationMeters || !project.landUseGrid) {
+        setInspection(null);
+        return;
+      }
+      const cellIdx = locateCellAtLngLat(e.lngLat.lng, e.lngLat.lat, project.grid);
+      if (cellIdx === null) {
+        setInspection(null);
+        return;
+      }
+      const elev = project.elevationMeters[cellIdx];
+      const landUseCode = project.landUseGrid[cellIdx];
+      const spec = LAND_USE_CATALOG[landUseCode] ?? LAND_USE_CATALOG.pasture_degraded;
+
+      let depthMeters = 0;
+      if (unpackedFrames.length > 0) {
+        const maxIdx = unpackedFrames.length - 1;
+        const clamped = Math.max(0, Math.min(maxIdx, playhead));
+        const idxA = Math.floor(clamped);
+        const idxB = Math.min(maxIdx, idxA + 1);
+        const frac = clamped - idxA;
+        const dA = unpackedFrames[idxA][cellIdx];
+        const dB = unpackedFrames[idxB][cellIdx];
+        depthMeters = dA + (dB - dA) * frac;
+      }
+
+      const band = getDepthBand(depthMeters);
+      setInspection({
+        elevationMeters: elev,
+        landUseLabel: spec.label,
+        curveNumber: spec.curveNumber,
+        depthMeters,
+        severityLabel: band?.severityLabel ?? null,
+      });
+    };
+
+    const handleMouseLeave = () => setInspection(null);
+
+    map.on('mousemove', handleMouseMove);
+    map.on('mouseout', handleMouseLeave);
+
+    return () => {
+      map.off('mousemove', handleMouseMove);
+      map.off('mouseout', handleMouseLeave);
+    };
+  }, [project?.grid, project?.elevationMeters, project?.landUseGrid, unpackedFrames, playhead]);
 
   const layerItems: Array<{
     key: keyof LayerVisibility;
@@ -95,6 +567,7 @@ export function MapCanvas({ darkMode, layers, onToggleLayer }: MapCanvasProps) {
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-[var(--bg-muted)]">
+      <canvas ref={floodCanvasRef} width={280} height={280} className="hidden" />
       <div ref={containerRef} className="h-full w-full" aria-label="Mapa interativo da bacia hidrográfica" />
 
       <div className="absolute left-3 top-3 z-10 flex flex-col gap-2">
@@ -135,7 +608,37 @@ export function MapCanvas({ darkMode, layers, onToggleLayer }: MapCanvasProps) {
         )}
       </div>
 
-      <div className="pointer-events-auto absolute bottom-4 left-3 z-10">
+      {isDrawingRestoration && (
+        <div className="pointer-events-none absolute left-1/2 top-3 z-20 -translate-x-1/2 rounded-full border border-emerald-600/50 bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white shadow-lg">
+          Clique no mapa para marcar os vértices da área de reflorestamento ({draftPolygonPoints.length} pontos)
+        </div>
+      )}
+
+      {!isDrawingRestoration && project?.isFictionalSample && (
+        <div className="pointer-events-none absolute left-1/2 top-3 z-10 -translate-x-1/2 rounded-full border border-amber-500/40 bg-[var(--bg-card)]/95 px-3 py-1 text-[11px] font-semibold text-amber-800 shadow-sm backdrop-blur-sm dark:text-amber-300">
+          Dados Fictícios • Exemplo Educativo
+        </div>
+      )}
+
+      {inspection && (
+        <div className="pointer-events-none absolute bottom-4 right-14 z-10 hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)]/95 px-3 py-2 text-[11px] shadow-md backdrop-blur-sm sm:block">
+          <div className="font-semibold text-[var(--text-primary)]">
+            {inspection.landUseLabel}{' '}
+            <span className="font-mono text-[10px] text-[var(--text-secondary)]">
+              (CN {inspection.curveNumber})
+            </span>
+          </div>
+          <div className="mt-0.5 flex items-center gap-3 font-mono text-[11px] text-[var(--text-secondary)]">
+            <span>Cota: {inspection.elevationMeters.toFixed(1)} m</span>
+            <span className="font-semibold text-[var(--water-primary)]">
+              Água: {inspection.depthMeters.toFixed(2)} m
+              {inspection.severityLabel ? ` (${inspection.severityLabel})` : ''}
+            </span>
+          </div>
+        </div>
+      )}
+
+      <div className="pointer-events-auto absolute bottom-20 left-3 z-10 lg:bottom-4">
         <DepthLegend />
       </div>
     </div>

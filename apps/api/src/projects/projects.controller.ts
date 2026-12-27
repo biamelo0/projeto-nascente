@@ -1,0 +1,125 @@
+import { Body, Controller, Delete, Get, Param, Post } from '@nestjs/common';
+import type {
+  LandUseCode,
+  ProjectDetailDto,
+  ProjectSummaryDto,
+  RainfallDistribution,
+  RainfallScenarioDto,
+  RestorationPlanDto,
+} from '@nascente/shared-types';
+import { ProjectsService } from './projects.service.js';
+
+@Controller('projects')
+export class ProjectsController {
+  constructor(private readonly projectsService: ProjectsService) {}
+
+  @Get()
+  listProjects(): Promise<ProjectSummaryDto[]> {
+    return this.projectsService.listProjects();
+  }
+
+  @Post()
+  createProject(
+    @Body() body: { name: string; description?: string },
+  ): Promise<ProjectSummaryDto> {
+    return this.projectsService.createProject(body);
+  }
+
+  @Post('sample-fictional')
+  createFictionalSampleProject(): Promise<ProjectDetailDto> {
+    return this.projectsService.createFictionalSampleProject();
+  }
+
+  @Get(':projectId')
+  getProjectDetail(@Param('projectId') projectId: string): Promise<ProjectDetailDto> {
+    return this.projectsService.getProjectDetail(projectId);
+  }
+
+  @Delete(':projectId')
+  deleteProject(@Param('projectId') projectId: string): Promise<{ deleted: true }> {
+    return this.projectsService.deleteProject(projectId);
+  }
+
+  @Post(':projectId/layers/relief')
+  importReliefLayer(
+    @Param('projectId') projectId: string,
+    @Body() body: { filename: string; content: string; format?: 'asc' | 'json' },
+  ): Promise<ProjectDetailDto> {
+    return this.projectsService.importReliefLayer(projectId, body);
+  }
+
+  @Post(':projectId/layers/rivers')
+  importRiversLayer(
+    @Param('projectId') projectId: string,
+    @Body() body: { filename: string; content: string },
+  ): Promise<ProjectDetailDto> {
+    return this.projectsService.importRiversLayer(projectId, body);
+  }
+
+  @Post(':projectId/layers/land-use')
+  importLandUseLayer(
+    @Param('projectId') projectId: string,
+    @Body() body: { filename: string; content: string },
+  ): Promise<ProjectDetailDto> {
+    return this.projectsService.importLandUseLayer(projectId, body);
+  }
+
+  @Get(':projectId/rainfall-scenarios')
+  listRainfallScenarios(
+    @Param('projectId') projectId: string,
+  ): Promise<RainfallScenarioDto[]> {
+    return this.projectsService.listRainfallScenarios(projectId);
+  }
+
+  @Post(':projectId/rainfall-scenarios')
+  createRainfallScenario(
+    @Param('projectId') projectId: string,
+    @Body()
+    body: {
+      name?: string;
+      totalMillimeters: number;
+      durationHours: number;
+      distribution?: RainfallDistribution;
+    },
+  ): Promise<RainfallScenarioDto> {
+    return this.projectsService.createRainfallScenario(projectId, body);
+  }
+
+  @Delete(':projectId/rainfall-scenarios/:scenarioId')
+  deleteRainfallScenario(
+    @Param('projectId') projectId: string,
+    @Param('scenarioId') scenarioId: string,
+  ): Promise<{ deleted: true }> {
+    return this.projectsService.deleteRainfallScenario(projectId, scenarioId);
+  }
+
+  @Get(':projectId/restoration-plans')
+  listRestorationPlans(
+    @Param('projectId') projectId: string,
+  ): Promise<RestorationPlanDto[]> {
+    return this.projectsService.listRestorationPlans(projectId);
+  }
+
+  @Post(':projectId/restoration-plans')
+  createRestorationPlan(
+    @Param('projectId') projectId: string,
+    @Body()
+    body: {
+      name?: string;
+      targetLandUse: LandUseCode;
+      targetCurveNumber?: number;
+      targetManningN?: number;
+      areaGeoJson: unknown;
+    },
+  ): Promise<RestorationPlanDto> {
+    return this.projectsService.createRestorationPlan(projectId, body);
+  }
+
+  @Delete(':projectId/restoration-plans/:planId')
+  deleteRestorationPlan(
+    @Param('projectId') projectId: string,
+    @Param('planId') planId: string,
+  ): Promise<{ deleted: true }> {
+    return this.projectsService.deleteRestorationPlan(projectId, planId);
+  }
+}

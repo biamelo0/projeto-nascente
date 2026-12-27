@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DataSource } from 'typeorm';
+import { POSTGIS_SCHEMA_STATEMENTS } from './schema.sql.js';
 
 function formatConnectionError(error: unknown): string {
   if (error instanceof Error) {
@@ -16,6 +17,7 @@ function formatConnectionError(error: unknown): string {
 export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(DatabaseService.name);
   private dataSource: DataSource;
+  private schemaReady = false;
 
   constructor(private readonly configService: ConfigService) {
     this.dataSource = new DataSource({
@@ -33,14 +35,12 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
   async onModuleInit(): Promise<void> {
     try {
-      if (!this.dataSource.isInitialized) {
-        await this.dataSource.initialize();
-        this.logger.log('Conexão PostgreSQL/PostGIS estabelecida.');
-      }
+      await this.ensureConnectedAndSchemaReady();
+      this.logger.log('Conexão PostgreSQL/PostGIS estabelecida e esquema verificado.');
     } catch (error) {
       const message = formatConnectionError(error);
       this.logger.warn(
-        `PostgreSQL indisponível na inicialização (${message}). Inicie os containers com "docker compose up -d".`,
+        `PostgreSQL indisponível na inicialização (${message}). Inicie os containers com "npm run infra:up".`,
       );
     }
   }
@@ -51,11 +51,22 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async getDataSource(): Promise<DataSource> {
+  async ensureConnectedAndSchemaReady(): Promise<DataSource> {
     if (!this.dataSource.isInitialized) {
       await this.dataSource.initialize();
     }
+    if (!this.schemaReady) {
+      for (const statement of POSTGIS_SCHEMA_STATEMENTS) {
+        await this.dataSource.query(statement);
+      }
+      this.schemaReady = true;
+    }
     return this.dataSource;
+  }
+
+  async query<T = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T[]> {
+    const ds = await this.ensureConnectedAndSchemaReady();
+    return (await ds.query(sql, params)) as T[];
   }
 
   async checkHealth(): Promise<{
@@ -64,14 +75,11 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     detail?: string;
   }> {
     try {
-      const ds = await this.getDataSource();
-      const rows = (await ds.query('SELECT PostGIS_Version() AS version')) as Array<{
-        version: string;
-      }>;
+      const rows = await this.query<{ version: string }>('SELECT PostGIS_Version() AS version');
       return {
         status: 'up',
         postgisVersion: rows[0]?.version ?? 'installed',
-        detail: 'PostgreSQL + PostGIS conectado',
+        detail: 'PostgreSQL + PostGIS conectado e esquema pronto',
       };
     } catch (error) {
       const message = formatConnectionError(error);

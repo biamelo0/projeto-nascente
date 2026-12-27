@@ -1,0 +1,404 @@
+import {
+  DEPTH_LEGEND_BANDS,
+  LAND_USE_CATALOG,
+  type DepthLegendBand,
+  type GridMetadata,
+  type LandUseCode,
+  type SimulationFrameDto,
+} from '@nascente/shared-types';
+
+export type BoundingCoordinates = [
+  [number, number],
+  [number, number],
+  [number, number],
+  [number, number],
+];
+
+export function bboxToImageCoordinates(
+  bbox: [number, number, number, number],
+): BoundingCoordinates {
+  const [minLng, minLat, maxLng, maxLat] = bbox;
+  return [
+    [minLng, maxLat],
+    [maxLng, maxLat],
+    [maxLng, minLat],
+    [minLng, minLat],
+  ];
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '');
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return [r, g, b];
+}
+
+function interpolateColor(
+  stops: Array<[number, [number, number, number]]>,
+  t: number,
+): [number, number, number] {
+  const clamped = Math.max(0, Math.min(1, t));
+  for (let i = 0; i < stops.length - 1; i++) {
+    const [t0, c0] = stops[i];
+    const [t1, c1] = stops[i + 1];
+    if (clamped >= t0 && clamped <= t1) {
+      const f = (clamped - t0) / Math.max(1e-6, t1 - t0);
+      return [
+        Math.round(c0[0] + (c1[0] - c0[0]) * f),
+        Math.round(c0[1] + (c1[1] - c0[1]) * f),
+        Math.round(c0[2] + (c1[2] - c0[2]) * f),
+      ];
+    }
+  }
+  return stops[stops.length - 1][1];
+}
+
+function sampleBilinear(
+  values: ArrayLike<number>,
+  rows: number,
+  cols: number,
+  fx: number,
+  fy: number,
+): number {
+  const gx = Math.max(0, Math.min(cols - 1, fx * (cols - 1)));
+  const gy = Math.max(0, Math.min(rows - 1, fy * (rows - 1)));
+  const c0 = Math.floor(gx);
+  const r0 = Math.floor(gy);
+  const c1 = Math.min(cols - 1, c0 + 1);
+  const r1 = Math.min(rows - 1, r0 + 1);
+  const tx = gx - c0;
+  const ty = gy - r0;
+
+  const v00 = values[r0 * cols + c0];
+  const v10 = values[r0 * cols + c1];
+  const v01 = values[r1 * cols + c0];
+  const v11 = values[r1 * cols + c1];
+
+  const top = v00 + (v10 - v00) * tx;
+  const bottom = v01 + (v11 - v01) * tx;
+  return top + (bottom - top) * ty;
+}
+
+const RELIEF_STOPS: Array<[number, [number, number, number]]> = [
+  [0.0, [212, 232, 206]],
+  [0.25, [196, 220, 178]],
+  [0.55, [222, 212, 168]],
+  [0.8, [202, 176, 138]],
+  [1.0, [168, 140, 114]],
+];
+
+export function renderReliefDataUrl(
+  grid: GridMetadata,
+  elevationMeters: number[],
+): string {
+  const width = 360;
+  const height = 360;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+
+  let minElev = Infinity;
+  let maxElev = -Infinity;
+  for (const z of elevationMeters) {
+    if (z < minElev) minElev = z;
+    if (z > maxElev) maxElev = z;
+  }
+  const span = Math.max(1e-3, maxElev - minElev);
+  const contourInterval = span > 40 ? 5 : 2;
+  const worldWidth = grid.cols * grid.cellSizeMeters;
+  const worldHeight = grid.rows * grid.cellSizeMeters;
+  const dxMeters = worldWidth / width;
+  const dyMeters = worldHeight / height;
+
+  const sampled = new Float32Array(width * height);
+  for (let y = 0; y < height; y++) {
+    const fy = y / (height - 1);
+    for (let x = 0; x < width; x++) {
+      const fx = x / (width - 1);
+      sampled[y * width + x] = sampleBilinear(elevationMeters, grid.rows, grid.cols, fx, fy);
+    }
+  }
+
+  const imageData = ctx.createImageData(width, height);
+  const data = imageData.data;
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      const z = sampled[idx];
+      const norm = (z - minElev) / span;
+      const [baseR, baseG, baseB] = interpolateColor(RELIEF_STOPS, norm);
+
+      const zL = sampled[y * width + Math.max(0, x - 1)];
+      const zR = sampled[y * width + Math.min(width - 1, x + 1)];
+      const zU = sampled[Math.max(0, y - 1) * width + x];
+      const zD = sampled[Math.min(height - 1, y + 1) * width + x];
+
+      const dzdx = (zR - zL) / (2 * dxMeters);
+      const dzdy = (zD - zU) / (2 * dyMeters);
+      const shadeRaw =
+        (-dzdx * 0.7 - dzdy * 0.7 + 0.72) / Math.sqrt(dzdx * dzdx + dzdy * dzdy + 1);
+      let shade = Math.max(0.7, Math.min(1.16, 0.72 + shadeRaw * 0.44));
+
+      const bandHere = Math.floor(z / contourInterval);
+      const bandRight = Math.floor(zR / contourInterval);
+      const bandDown = Math.floor(zD / contourInterval);
+      if (bandHere !== bandRight || bandHere !== bandDown) {
+        shade *= 0.86;
+      }
+
+      const px = idx * 4;
+      data[px] = Math.min(255, Math.round(baseR * shade));
+      data[px + 1] = Math.min(255, Math.round(baseG * shade));
+      data[px + 2] = Math.min(255, Math.round(baseB * shade));
+      data[px + 3] = 228;
+    }
+  }
+
+  ctx.putImageData(imageData, 0, 0);
+  return canvas.toDataURL('image/png');
+}
+
+export function renderLandUseDataUrl(
+  grid: GridMetadata,
+  landUseGrid: LandUseCode[],
+): string {
+  const srcCanvas = document.createElement('canvas');
+  srcCanvas.width = grid.cols;
+  srcCanvas.height = grid.rows;
+  const srcCtx = srcCanvas.getContext('2d');
+  if (!srcCtx) return '';
+
+  const imageData = srcCtx.createImageData(grid.cols, grid.rows);
+  const data = imageData.data;
+
+  for (let i = 0; i < landUseGrid.length; i++) {
+    const spec = LAND_USE_CATALOG[landUseGrid[i]] ?? LAND_USE_CATALOG.pasture_degraded;
+    const [r, g, b] = hexToRgb(spec.color);
+    const px = i * 4;
+    data[px] = r;
+    data[px + 1] = g;
+    data[px + 2] = b;
+    data[px + 3] = 165;
+  }
+  srcCtx.putImageData(imageData, 0, 0);
+
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = 320;
+  outCanvas.height = 320;
+  const outCtx = outCanvas.getContext('2d');
+  if (!outCtx) return srcCanvas.toDataURL('image/png');
+
+  outCtx.imageSmoothingEnabled = true;
+  outCtx.imageSmoothingQuality = 'high';
+  outCtx.drawImage(srcCanvas, 0, 0, outCanvas.width, outCanvas.height);
+  return outCanvas.toDataURL('image/png');
+}
+
+export function getDepthBand(depthMeters: number): DepthLegendBand | null {
+  if (depthMeters < 0.05) return null;
+  for (const band of DEPTH_LEGEND_BANDS) {
+    if (band.maxMeters === null) {
+      if (depthMeters >= band.minMeters) return band;
+    } else if (depthMeters >= band.minMeters && depthMeters < band.maxMeters) {
+      return band;
+    }
+  }
+  return DEPTH_LEGEND_BANDS[DEPTH_LEGEND_BANDS.length - 1];
+}
+
+export function unpackFrameDepthGrid(
+  frame: SimulationFrameDto | null,
+  cellCount: number,
+): Float32Array {
+  const grid = new Float32Array(cellCount);
+  if (!frame) return grid;
+  for (const cell of frame.cells) {
+    if (cell.cellIndex >= 0 && cell.cellIndex < cellCount) {
+      grid[cell.cellIndex] = cell.depthMm / 1000;
+    }
+  }
+  return grid;
+}
+
+const FLOOD_COLOR_STOPS: Array<[number, [number, number, number]]> = [
+  [0.0, [186, 230, 253]],
+  [0.05, [125, 211, 252]],
+  [0.25, [14, 165, 233]],
+  [0.6, [29, 78, 216]],
+  [1.2, [30, 27, 75]],
+];
+
+function bandIndexForDepth(depth: number): number {
+  if (depth < 0.02) return 0;
+  if (depth < 0.05) return 1;
+  if (depth < 0.25) return 2;
+  if (depth < 0.6) return 3;
+  if (depth < 1.2) return 4;
+  return 5;
+}
+
+export function drawInterpolatedFloodCanvas(
+  canvas: HTMLCanvasElement,
+  grid: GridMetadata,
+  frameA: Float32Array | null,
+  frameB: Float32Array | null,
+  blendT: number,
+  animationPhase: number,
+): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  const width = canvas.width;
+  const height = canvas.height;
+  ctx.clearRect(0, 0, width, height);
+
+  if (!frameA && !frameB) return;
+
+  const cellCount = grid.rows * grid.cols;
+  const blendedGrid = new Float32Array(cellCount);
+  const t = Math.max(0, Math.min(1, blendT));
+
+  let maxVal = 0;
+  for (let i = 0; i < cellCount; i++) {
+    const a = frameA ? frameA[i] : 0;
+    const b = frameB ? frameB[i] : a;
+    const v = a + (b - a) * t;
+    blendedGrid[i] = v;
+    if (v > maxVal) maxVal = v;
+  }
+
+  if (maxVal < 0.015) return;
+
+  const sampledDepth = new Float32Array(width * height);
+  for (let y = 0; y < height; y++) {
+    const fy = y / (height - 1);
+    for (let x = 0; x < width; x++) {
+      const fx = x / (width - 1);
+      sampledDepth[y * width + x] = sampleBilinear(
+        blendedGrid,
+        grid.rows,
+        grid.cols,
+        fx,
+        fy,
+      );
+    }
+  }
+
+  const imageData = ctx.createImageData(width, height);
+  const data = imageData.data;
+  const rippleShift = Math.floor(animationPhase * 12);
+
+  for (let y = 0; y < height; y++) {
+    const rowOffset = y * width;
+    for (let x = 0; x < width; x++) {
+      const idx = rowOffset + x;
+      const depth = sampledDepth[idx];
+      if (depth < 0.02) continue;
+
+      const normDepth = Math.min(1.2, depth);
+      let [r, g, b] = interpolateColor(FLOOD_COLOR_STOPS, normDepth);
+
+      const band = bandIndexForDepth(depth);
+      const alpha =
+        depth < 0.05
+          ? Math.round(((depth - 0.02) / 0.03) * 145)
+          : Math.min(235, Math.round(175 + Math.min(1, depth / 0.9) * 58));
+
+      const wave = Math.sin((y - animationPhase * 18) * 0.28 + x * 0.08) * 0.5 + 0.5;
+      const shimmer = depth >= 0.05 ? wave * 14 : 0;
+      r = Math.min(255, Math.round(r + shimmer));
+      g = Math.min(255, Math.round(g + shimmer));
+      b = Math.min(255, Math.round(b + shimmer * 0.6));
+
+      if (band === 2) {
+        if ((x + 2) % 7 === 0 && (y + 2) % 7 === 0) {
+          r = Math.max(0, r - 48);
+          g = Math.max(0, g - 38);
+          b = Math.max(0, b - 24);
+        }
+      } else if (band === 3) {
+        if (((x + y - rippleShift) % 8 + 8) % 8 === 0) {
+          r = Math.min(255, r + 52);
+          g = Math.min(255, g + 56);
+          b = Math.min(255, b + 48);
+        }
+      } else if (band === 4) {
+        const d1 = ((x + y - rippleShift) % 8 + 8) % 8 === 0;
+        const d2 = ((x - y + rippleShift) % 8 + 8) % 8 === 0;
+        if (d1 || d2) {
+          r = Math.min(255, r + 68);
+          g = Math.min(255, g + 74);
+          b = Math.min(255, b + 60);
+        }
+      } else if (band === 5) {
+        if (x % 5 === 0 || y % 5 === 0) {
+          r = Math.min(255, r + 55);
+          g = Math.min(255, g + 68);
+          b = Math.min(255, b + 95);
+        }
+      }
+
+      const rightBand = x < width - 1 ? bandIndexForDepth(sampledDepth[idx + 1]) : band;
+      const downBand = y < height - 1 ? bandIndexForDepth(sampledDepth[idx + width]) : band;
+      if (band >= 2 && (band !== rightBand || band !== downBand)) {
+        r = Math.max(0, Math.round(r * 0.68));
+        g = Math.max(0, Math.round(g * 0.72));
+        b = Math.max(0, Math.round(b * 0.8));
+      }
+
+      const px = idx * 4;
+      data[px] = r;
+      data[px + 1] = g;
+      data[px + 2] = b;
+      data[px + 3] = alpha;
+    }
+  }
+
+  ctx.putImageData(imageData, 0, 0);
+}
+
+export function locateCellAtLngLat(
+  lng: number,
+  lat: number,
+  grid: GridMetadata,
+): number | null {
+  const [minLng, minLat, maxLng, maxLat] = grid.bbox;
+  if (lng < minLng || lng > maxLng || lat < minLat || lat > maxLat) {
+    return null;
+  }
+  const col = Math.min(
+    grid.cols - 1,
+    Math.max(0, Math.floor(((lng - minLng) / (maxLng - minLng)) * grid.cols)),
+  );
+  const row = Math.min(
+    grid.rows - 1,
+    Math.max(0, Math.floor(((maxLat - lat) / (maxLat - minLat)) * grid.rows)),
+  );
+  return row * grid.cols + col;
+}
+
+export function summarizeLandUseComposition(
+  landUseGrid: LandUseCode[],
+): Array<{ code: LandUseCode; label: string; color: string; curveNumber: number; percent: number }> {
+  const counts = new Map<LandUseCode, number>();
+  for (const code of landUseGrid) {
+    counts.set(code, (counts.get(code) ?? 0) + 1);
+  }
+  const total = Math.max(1, landUseGrid.length);
+  return Array.from(counts.entries())
+    .map(([code, count]) => {
+      const spec = LAND_USE_CATALOG[code] ?? LAND_USE_CATALOG.pasture_degraded;
+      return {
+        code,
+        label: spec.label,
+        color: spec.color,
+        curveNumber: spec.curveNumber,
+        percent: (count / total) * 100,
+      };
+    })
+    .sort((a, b) => b.percent - a.percent);
+}

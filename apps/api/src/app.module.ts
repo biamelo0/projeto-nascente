@@ -3,7 +3,8 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { BullModule } from '@nestjs/bullmq';
 import { DatabaseModule } from './database/database.module.js';
 import { HealthModule } from './health/health.module.js';
-import { SIMULATION_QUEUE_NAME } from './queue/simulation-queue.constants.js';
+import { ProjectsModule } from './projects/projects.module.js';
+import { SimulationsModule } from './simulations/simulations.module.js';
 
 @Module({
   imports: [
@@ -23,11 +24,10 @@ import { SIMULATION_QUEUE_NAME } from './queue/simulation-queue.constants.js';
         },
       }),
     }),
-    BullModule.registerQueue({
-      name: SIMULATION_QUEUE_NAME,
-    }),
     DatabaseModule,
     HealthModule,
+    ProjectsModule,
+    SimulationsModule,
   ],
 })
 export class AppModule {}

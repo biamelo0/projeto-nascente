@@ -212,6 +212,22 @@ export interface SimulationSummaryMetrics {
   timeToPeakMinutes: number;
 }
 
+export interface ComparisonDelta {
+  baseline: number;
+  restored: number;
+  absoluteDelta: number;
+  percentChange: number;
+}
+
+export interface ScenarioComparisonMetrics {
+  floodedAreaHectares: ComparisonDelta;
+  maxDepthMeters: ComparisonDelta;
+  meanFloodedDepthMeters: ComparisonDelta;
+  totalRunoffVolumeM3: ComparisonDelta;
+  totalOutflowVolumeM3: ComparisonDelta;
+  peakOutflowM3PerSec: ComparisonDelta;
+}
+
 export interface ServiceDependencyStatus {
   status: 'up' | 'down';
   detail?: string;
@@ -227,4 +243,119 @@ export interface HealthCheckResponse {
     redis: ServiceDependencyStatus;
   };
   simulationEngine: EngineMetadata;
+}
+
+export type WatershedLayerType = 'relief' | 'rivers' | 'land_use';
+
+export interface GeoJsonGeometry {
+  type: 'Point' | 'LineString' | 'MultiLineString' | 'Polygon' | 'MultiPolygon' | 'GeometryCollection';
+  coordinates?: unknown;
+  geometries?: GeoJsonGeometry[];
+}
+
+export interface GeoJsonFeature {
+  type: 'Feature';
+  properties: Record<string, unknown>;
+  geometry: GeoJsonGeometry;
+}
+
+export interface GeoJsonFeatureCollection {
+  type: 'FeatureCollection';
+  features: GeoJsonFeature[];
+}
+
+export interface ProjectSummaryDto {
+  id: string;
+  name: string;
+  description: string;
+  isFictionalSample: boolean;
+  grid: GridMetadata | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WatershedLayerSummaryDto {
+  id: string;
+  projectId: string;
+  layerType: WatershedLayerType;
+  sourceFilename: string;
+  isFictional: boolean;
+  createdAt: string;
+}
+
+export interface RainfallScenarioDto {
+  id: string;
+  projectId: string;
+  name: string;
+  totalMillimeters: number;
+  durationHours: number;
+  distribution: RainfallDistribution;
+  createdAt: string;
+}
+
+export interface RestorationPlanDto {
+  id: string;
+  projectId: string;
+  name: string;
+  targetLandUse: LandUseCode;
+  targetCurveNumber: number;
+  targetManningN: number;
+  areaGeoJson: GeoJsonGeometry;
+  areaHectares: number;
+  affectedCellCount: number;
+  affectedCellIndices: number[];
+  createdAt: string;
+}
+
+export interface CompactDepthCellDto {
+  cellIndex: number;
+  depthMm: number;
+}
+
+export interface SimulationFrameDto {
+  stepIndex: number;
+  elapsedMinutes: number;
+  rainfallRateMmPerHour: number;
+  maxDepthMeters: number;
+  floodedAreaM2: number;
+  outflowM3PerSec: number;
+  cells: CompactDepthCellDto[];
+}
+
+export interface SimulationRunDto {
+  id: string;
+  projectId: string;
+  rainfallScenarioId: string;
+  restorationPlanId: string | null;
+  baselineRunId: string | null;
+  engineId: string;
+  status: SimulationStatus;
+  progressPercent: number;
+  summary: SimulationSummaryMetrics | null;
+  massBalance: MassBalanceReport | null;
+  errorMessage: string | null;
+  createdAt: string;
+  completedAt: string | null;
+}
+
+export interface SimulationRunDetailDto extends SimulationRunDto {
+  frames: SimulationFrameDto[];
+}
+
+export interface ProjectDetailDto extends ProjectSummaryDto {
+  boundaryGeoJson: GeoJsonFeatureCollection | null;
+  layers: WatershedLayerSummaryDto[];
+  elevationMeters: number[] | null;
+  landUseGrid: LandUseCode[] | null;
+  riversGeoJson: GeoJsonFeatureCollection | null;
+  landUseGeoJson: GeoJsonFeatureCollection | null;
+  rainfallScenarios: RainfallScenarioDto[];
+  restorationPlans: RestorationPlanDto[];
+  simulationRuns: SimulationRunDto[];
+}
+
+export interface RunComparisonResponseDto {
+  baselineRun: SimulationRunDto;
+  restoredRun: SimulationRunDto;
+  comparison: ScenarioComparisonMetrics;
 }
