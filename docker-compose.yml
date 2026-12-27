@@ -1,0 +1,37 @@
+services:
+  postgres:
+    image: postgis/postgis:16-3.4-alpine
+    container_name: nascente-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-nascente}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nascente_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-nascente}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - nascente_pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-nascente} -d ${POSTGRES_DB:-nascente}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: nascente-redis
+    restart: unless-stopped
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - nascente_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  nascente_pgdata:
+  nascente_redisdata:

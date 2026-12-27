@@ -1,0 +1,23 @@
+{
+  "name": "nascente-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Nascente — Simule hoje, recupere para o amanhã. Protótipo educativo de simulação hidrológica e restauração florestal.",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "infra:up": "docker compose up -d postgres redis",
+    "infra:down": "docker compose down",
+    "build:packages": "npm run build --workspace=@nascente/shared-types && npm run build --workspace=@nascente/simulation-engine",
+    "build": "npm run build:packages && npm run build --workspace=@nascente/api && npm run build --workspace=@nascente/web",
+    "dev:api": "npm run dev --workspace=@nascente/api",
+    "dev:web": "npm run dev --workspace=@nascente/web",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3"
+  }
+}

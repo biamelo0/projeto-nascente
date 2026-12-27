@@ -1,0 +1,230 @@
+export const PROJECT_BRAND = {
+  name: 'Nascente',
+  slogan: 'Simule hoje, recupere para o amanhã.',
+} as const;
+
+export const EDUCATIONAL_DISCLAIMER = {
+  badge: 'Protótipo Educativo • Não calibrado',
+  shortNotice:
+    'Protótipo educativo e experimental. Modelo simplificado, não calibrado para dados reais e inadequado para alertas ou decisões de emergência.',
+  fullNotice:
+    'O Nascente é um protótipo educativo para explorar o efeito do uso do solo e do reflorestamento sobre o escoamento superficial em pequenas bacias. O motor inicial utiliza o método SCS-CN acoplado a um escoamento celular 2D simplificado, sem calibração hidrométrica local e sem representar drenagem urbana subterrânea, estruturas hidráulicas ou equações completas de Saint-Venant. Não utilize estes resultados para defesa civil, projetos de engenharia ou decisões de emergência.',
+  fictionalDataNotice:
+    'A bacia de exemplo embutida ("Microbacia Ribeirão Claro — Dados Fictícios") é inteiramente sintética e criada apenas para demonstração educativa.',
+} as const;
+
+export type WorkflowStep = 'area' | 'rain' | 'reforestation' | 'comparison';
+
+export type LandUseCode =
+  | 'native_forest'
+  | 'riparian_restoration'
+  | 'agroforestry'
+  | 'pasture_good'
+  | 'pasture_degraded'
+  | 'cropland'
+  | 'exposed_soil'
+  | 'urban_impervious'
+  | 'water_channel';
+
+export interface LandUseSpec {
+  code: LandUseCode;
+  label: string;
+  description: string;
+  curveNumber: number;
+  manningN: number;
+  color: string;
+  isRestorationOption: boolean;
+}
+
+export const LAND_USE_CATALOG: Record<LandUseCode, LandUseSpec> = {
+  native_forest: {
+    code: 'native_forest',
+    label: 'Floresta Nativa',
+    description: 'Cobertura florestal densa com serrapilheira e alta infiltração.',
+    curveNumber: 55,
+    manningN: 0.12,
+    color: '#1b5e3c',
+    isRestorationOption: true,
+  },
+  riparian_restoration: {
+    code: 'riparian_restoration',
+    label: 'Mata Ciliar (Restauração)',
+    description: 'Faixa de recuperação florestal ao longo de nascentes e cursos d’água.',
+    curveNumber: 58,
+    manningN: 0.1,
+    color: '#2e8b57',
+    isRestorationOption: true,
+  },
+  agroforestry: {
+    code: 'agroforestry',
+    label: 'Sistema Agroflorestal',
+    description: 'Consórcio de árvores nativas com culturas de cobertura.',
+    curveNumber: 64,
+    manningN: 0.08,
+    color: '#4ea86d',
+    isRestorationOption: true,
+  },
+  pasture_good: {
+    code: 'pasture_good',
+    label: 'Pastagem Conservada',
+    description: 'Pastagem com boa cobertura vegetal e menor compactação.',
+    curveNumber: 74,
+    manningN: 0.045,
+    color: '#a3c962',
+    isRestorationOption: false,
+  },
+  pasture_degraded: {
+    code: 'pasture_degraded',
+    label: 'Pastagem Degradada',
+    description: 'Solo parcialmente compactado com baixa infiltração.',
+    curveNumber: 84,
+    manningN: 0.035,
+    color: '#d4b46a',
+    isRestorationOption: false,
+  },
+  cropland: {
+    code: 'cropland',
+    label: 'Lavoura Convencional',
+    description: 'Área agrícola com exposição sazonal do solo.',
+    curveNumber: 80,
+    manningN: 0.04,
+    color: '#d99b52',
+    isRestorationOption: false,
+  },
+  exposed_soil: {
+    code: 'exposed_soil',
+    label: 'Solo Exposto',
+    description: 'Solo descoberto sujeito a selamento superficial e erosão.',
+    curveNumber: 89,
+    manningN: 0.025,
+    color: '#b87a56',
+    isRestorationOption: false,
+  },
+  urban_impervious: {
+    code: 'urban_impervious',
+    label: 'Área Impermeável / Urbana',
+    description: 'Superfícies pavimentadas e telhados com altíssimo escoamento.',
+    curveNumber: 94,
+    manningN: 0.018,
+    color: '#6b7280',
+    isRestorationOption: false,
+  },
+  water_channel: {
+    code: 'water_channel',
+    label: 'Calha de Rio / Corpo d’Água',
+    description: 'Leito do curso d’água principal.',
+    curveNumber: 98,
+    manningN: 0.03,
+    color: '#0e7490',
+    isRestorationOption: false,
+  },
+};
+
+export interface DepthLegendBand {
+  id: 'shallow' | 'moderate' | 'high' | 'critical';
+  minMeters: number;
+  maxMeters: number | null;
+  rangeLabel: string;
+  severityLabel: string;
+  color: string;
+  patternType: 'dots' | 'diagonal' | 'crosshatch' | 'solid-dense';
+}
+
+export const DEPTH_LEGEND_BANDS: DepthLegendBand[] = [
+  {
+    id: 'shallow',
+    minMeters: 0.05,
+    maxMeters: 0.25,
+    rangeLabel: '0,05 – 0,25 m',
+    severityLabel: 'Lâmina rasa',
+    color: '#7dd3fc',
+    patternType: 'dots',
+  },
+  {
+    id: 'moderate',
+    minMeters: 0.25,
+    maxMeters: 0.6,
+    rangeLabel: '0,25 – 0,60 m',
+    severityLabel: 'Alagamento moderado',
+    color: '#0284c7',
+    patternType: 'diagonal',
+  },
+  {
+    id: 'high',
+    minMeters: 0.6,
+    maxMeters: 1.2,
+    rangeLabel: '0,60 – 1,20 m',
+    severityLabel: 'Alagamento alto',
+    color: '#1d4ed8',
+    patternType: 'crosshatch',
+  },
+  {
+    id: 'critical',
+    minMeters: 1.2,
+    maxMeters: null,
+    rangeLabel: '> 1,20 m',
+    severityLabel: 'Crítico',
+    color: '#1e1b4b',
+    patternType: 'solid-dense',
+  },
+];
+
+export type RainfallDistribution = 'uniform' | 'scs_peak';
+
+export interface GridMetadata {
+  rows: number;
+  cols: number;
+  cellSizeMeters: number;
+  bbox: [number, number, number, number];
+}
+
+export type SimulationStatus = 'queued' | 'running' | 'completed' | 'failed';
+
+export interface EngineMetadata {
+  id: string;
+  name: string;
+  version: string;
+  isCalibrated: boolean;
+  isEducationalPrototype: boolean;
+  assumptions: string[];
+  limitations: string[];
+}
+
+export interface MassBalanceReport {
+  rainfallVolumeM3: number;
+  infiltratedVolumeM3: number;
+  storedOnGridVolumeM3: number;
+  outflowVolumeM3: number;
+  balanceErrorM3: number;
+  relativeErrorPercent: number;
+  isConserved: boolean;
+}
+
+export interface SimulationSummaryMetrics {
+  floodedAreaM2: number;
+  floodedAreaHectares: number;
+  floodDepthThresholdMeters: number;
+  maxDepthMeters: number;
+  meanFloodedDepthMeters: number;
+  totalRunoffVolumeM3: number;
+  totalOutflowVolumeM3: number;
+  peakOutflowM3PerSec: number;
+  timeToPeakMinutes: number;
+}
+
+export interface ServiceDependencyStatus {
+  status: 'up' | 'down';
+  detail?: string;
+}
+
+export interface HealthCheckResponse {
+  status: 'ok' | 'degraded';
+  service: string;
+  timestamp: string;
+  disclaimer: string;
+  dependencies: {
+    postgres: ServiceDependencyStatus & { postgisVersion?: string };
+    redis: ServiceDependencyStatus;
+  };
+  simulationEngine: EngineMetadata;
+}
