@@ -159,6 +159,7 @@ export function MapCanvas({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const floodCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
+  const styleReadyRef = useRef(false);
   const prevDarkModeRef = useRef(darkMode);
   const [styleRevision, setStyleRevision] = useState(0);
   const [layersOpen, setLayersOpen] = useState(true);
@@ -265,6 +266,7 @@ export function MapCanvas({
     map.addControl(new maplibregl.ScaleControl({ maxWidth: 110, unit: 'metric' }), 'bottom-right');
 
     map.on('style.load', () => {
+      styleReadyRef.current = true;
       setStyleRevision((rev) => rev + 1);
     });
 
@@ -272,6 +274,7 @@ export function MapCanvas({
     prevDarkModeRef.current = darkMode;
 
     return () => {
+      styleReadyRef.current = false;
       map.remove();
       mapRef.current = null;
     };
@@ -282,6 +285,7 @@ export function MapCanvas({
     prevDarkModeRef.current = darkMode;
     const map = mapRef.current;
     if (!map) return;
+    styleReadyRef.current = false;
     map.setStyle(buildBasemapStyle(darkMode, layers.basemap));
   }, [darkMode]);
 
@@ -301,7 +305,7 @@ export function MapCanvas({
   useEffect(() => {
     const map = mapRef.current;
     const floodCanvas = floodCanvasRef.current;
-    if (!map || !map.isStyleLoaded() || !floodCanvas) return;
+    if (!map || !styleReadyRef.current || !floodCanvas) return;
 
     const layerIds = [
       'nascente-pick-center',
@@ -571,7 +575,7 @@ export function MapCanvas({
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !map.isStyleLoaded()) return;
+    if (!map || !styleReadyRef.current) return;
     const restorationSource = map.getSource('nascente-restoration') as
       | maplibregl.GeoJSONSource
       | undefined;
@@ -580,22 +584,22 @@ export function MapCanvas({
         restorationPlansGeoJson as unknown as Parameters<maplibregl.GeoJSONSource['setData']>[0],
       );
     }
-  }, [restorationPlansGeoJson]);
+  }, [restorationPlansGeoJson, styleRevision]);
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !map.isStyleLoaded()) return;
+    if (!map || !styleReadyRef.current) return;
     const draftSource = map.getSource('nascente-draft') as maplibregl.GeoJSONSource | undefined;
     if (draftSource) {
       draftSource.setData(
         draftGeoJson as unknown as Parameters<maplibregl.GeoJSONSource['setData']>[0],
       );
     }
-  }, [draftGeoJson]);
+  }, [draftGeoJson, styleRevision]);
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !map.isStyleLoaded()) return;
+    if (!map || !styleReadyRef.current) return;
     const setVis = (layerId: string, visible: boolean) => {
       if (map.getLayer(layerId)) {
         map.setLayoutProperty(layerId, 'visibility', visible ? 'visible' : 'none');
@@ -611,14 +615,14 @@ export function MapCanvas({
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !map.isStyleLoaded()) return;
+    if (!map || !styleReadyRef.current) return;
     const pickSource = map.getSource('nascente-pick') as maplibregl.GeoJSONSource | undefined;
     if (pickSource) {
       pickSource.setData(
         realTerrainPreviewGeoJson as unknown as Parameters<maplibregl.GeoJSONSource['setData']>[0],
       );
     }
-  }, [realTerrainPreviewGeoJson]);
+  }, [realTerrainPreviewGeoJson, styleRevision]);
 
   useEffect(() => {
     const map = mapRef.current;

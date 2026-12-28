@@ -170,6 +170,7 @@ export function App() {
       try {
         const detail = await nascenteApi.getProjectDetail(projectId);
         setActiveProject(detail);
+        localStorage.setItem('nascente-active-project', detail.id);
         setLayers((prev) => ({ ...prev, basemap: true }));
         setSelectedScenarioId((prev) =>
           detail.rainfallScenarios.some((s) => s.id === prev)
@@ -216,7 +217,11 @@ export function App() {
       if (healthData.dependencies.postgres.status === 'up') {
         const list = await nascenteApi.listProjects();
         setProjects(list);
-        const preferred = list.find((p) => !p.isFictionalSample) ?? list[0];
+        const savedId = localStorage.getItem('nascente-active-project');
+        const preferred =
+          list.find((p) => p.id === savedId) ??
+          list.find((p) => !p.isFictionalSample) ??
+          list[0];
         if (preferred) {
           await loadProjectDetail(preferred.id);
         }
@@ -331,6 +336,7 @@ export function App() {
 
   const handleClearActiveProject = () => {
     stopPolling();
+    localStorage.removeItem('nascente-active-project');
     setIsPlaying(false);
     setIsDrawingRestoration(false);
     setDraftPolygonPoints([]);
@@ -361,6 +367,7 @@ export function App() {
     const created = await nascenteApi.createFictionalSampleProject();
     await refreshProjectList();
     setActiveProject(created);
+    localStorage.setItem('nascente-active-project', created.id);
     setIsPickingRealTerrain(false);
     setLayers((prev) => ({ ...prev, basemap: true }));
     setSelectedScenarioId(created.rainfallScenarios[0]?.id ?? null);
@@ -388,6 +395,7 @@ export function App() {
     }
     await refreshProjectList();
     setActiveProject(created);
+    localStorage.setItem('nascente-active-project', created.id);
     setIsPickingRealTerrain(false);
     setRealTerrainLabel(null);
     setLayers((prev) => ({ ...prev, basemap: true }));

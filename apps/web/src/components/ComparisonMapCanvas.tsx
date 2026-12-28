@@ -89,7 +89,7 @@ function applyProjectLayers(
   darkMode: boolean,
   restorationGeometry: GeoJsonGeometry | null,
 ): void {
-  if (!map.isStyleLoaded() || !project.grid) return;
+  if (!project.grid) return;
 
   const layerIds = [
     'cmp-diff',
@@ -291,6 +291,8 @@ export function ComparisonMapCanvas({
   const diffCanvasRef = useRef<HTMLCanvasElement>(createOffscreenCanvas(280));
   const leftMapRef = useRef<maplibregl.Map | null>(null);
   const rightMapRef = useRef<maplibregl.Map | null>(null);
+  const leftStyleReadyRef = useRef(false);
+  const rightStyleReadyRef = useRef(false);
   const prevDarkModeRef = useRef(darkMode);
   const syncingRef = useRef(false);
 
@@ -364,8 +366,14 @@ export function ComparisonMapCanvas({
     leftMap.on('move', () => syncMaps(leftMap, rightMap));
     rightMap.on('move', () => syncMaps(rightMap, leftMap));
 
-    leftMap.on('style.load', () => setLeftStyleRev((r) => r + 1));
-    rightMap.on('style.load', () => setRightStyleRev((r) => r + 1));
+    leftMap.on('style.load', () => {
+      leftStyleReadyRef.current = true;
+      setLeftStyleRev((r) => r + 1);
+    });
+    rightMap.on('style.load', () => {
+      rightStyleReadyRef.current = true;
+      setRightStyleRev((r) => r + 1);
+    });
 
     if (project.grid) {
       const bounds: [[number, number], [number, number]] = [
@@ -381,6 +389,8 @@ export function ComparisonMapCanvas({
     prevDarkModeRef.current = darkMode;
 
     return () => {
+      leftStyleReadyRef.current = false;
+      rightStyleReadyRef.current = false;
       leftMap.remove();
       rightMap.remove();
       leftMapRef.current = null;
@@ -391,12 +401,14 @@ export function ComparisonMapCanvas({
   useEffect(() => {
     if (prevDarkModeRef.current === darkMode) return;
     prevDarkModeRef.current = darkMode;
+    leftStyleReadyRef.current = false;
+    rightStyleReadyRef.current = false;
     leftMapRef.current?.setStyle(buildBasemapStyle(darkMode, layers.basemap));
     rightMapRef.current?.setStyle(buildBasemapStyle(darkMode, layers.basemap));
   }, [darkMode]);
 
   useEffect(() => {
-    if (!leftMapRef.current || leftStyleRev === 0) return;
+    if (!leftMapRef.current || !leftStyleReadyRef.current || leftStyleRev === 0) return;
     applyProjectLayers(
       leftMapRef.current,
       project,
@@ -412,7 +424,7 @@ export function ComparisonMapCanvas({
   }, [leftStyleRev, project, reliefUrl, landUseUrl, darkMode]);
 
   useEffect(() => {
-    if (!rightMapRef.current || rightStyleRev === 0) return;
+    if (!rightMapRef.current || !rightStyleReadyRef.current || rightStyleRev === 0) return;
     applyProjectLayers(
       rightMapRef.current,
       project,
@@ -481,8 +493,12 @@ export function ComparisonMapCanvas({
   ]);
 
   useEffect(() => {
-    const updateVisibility = (map: maplibregl.Map | null, isRight: boolean) => {
-      if (!map || !map.isStyleLoaded()) return;
+    const updateVisibility = (
+      map: maplibregl.Map | null,
+      ready: boolean,
+      isRight: boolean,
+    ) => {
+      if (!map || !ready) return;
       const setVis = (id: string, vis: boolean) => {
         if (map.getLayer(id)) {
           map.setLayoutProperty(id, 'visibility', vis ? 'visible' : 'none');
@@ -498,8 +514,8 @@ export function ComparisonMapCanvas({
         setVis('cmp-diff', showDiffOverlay);
       }
     };
-    updateVisibility(leftMapRef.current, false);
-    updateVisibility(rightMapRef.current, true);
+    updateVisibility(leftMapRef.current, leftStyleReadyRef.current, false);
+    updateVisibility(rightMapRef.current, rightStyleReadyRef.current, true);
   }, [layers, showDiffOverlay, leftStyleRev, rightStyleRev]);
 
   const updateSplitFromClientX = (clientX: number) => {
