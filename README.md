@@ -12,7 +12,7 @@ Plataforma web educativa que simula enchentes em pequenas bacias hidrográficas 
 
 **Ver onde alaga → escolher onde recuperar → comparar cenários → acompanhar o resultado.**
 
-1. **Área:** importe arquivos de relevo (`.asc` / `.json`), rios (`.geojson`) e uso do solo (`.geojson` / `.json`) ou carregue a microbacia de exemplo fictícia.
+1. **Área:** selecione **qualquer terreno real no mapa** (baixando relevo real SRTM/Copernicus via AWS Terrarium DEM + rios e uso do solo reais do OpenStreetMap/Overpass, com busca de cidades no Brasil), importe seus próprios arquivos GIS (`.asc`, `.json`, `.geojson`) ou explore a microbacia de exemplo fictícia.
 2. **Chuva:** configure volume total (`mm`), duração (`h`) e distribuição temporal (pico central ou uniforme) com prévia de hietograma.
 3. **Simulação Animada:** fila assíncrona via BullMQ/Redis com visualização fluida interpolada em tempo real (cor + isolinhas + padrões acessíveis) e inspeção por cursor.
 4. **Reflorestamento:** desenhe polígonos diretamente no mapa, escolha a cobertura restaurada (Mata Ciliar, Floresta Nativa, Sistema Agroflorestal) e ajuste `CN` / Manning `n`.

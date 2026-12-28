@@ -1,5 +1,6 @@
-import { Body, Controller, Delete, Get, Param, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Query } from '@nestjs/common';
 import type {
+  GeocodeResultDto,
   LandUseCode,
   ProjectDetailDto,
   ProjectSummaryDto,
@@ -23,6 +24,24 @@ export class ProjectsController {
     @Body() body: { name: string; description?: string },
   ): Promise<ProjectSummaryDto> {
     return this.projectsService.createProject(body);
+  }
+
+  @Get('geocode')
+  geocodeLocation(@Query('q') q: string): Promise<GeocodeResultDto[]> {
+    return this.projectsService.geocodeLocation(q ?? '');
+  }
+
+  @Post('real-terrain')
+  createRealTerrainProject(
+    @Body()
+    body: {
+      name?: string;
+      centerLat: number;
+      centerLng: number;
+      sizeMeters?: number;
+    },
+  ): Promise<ProjectDetailDto> {
+    return this.projectsService.createRealTerrainProject(body);
   }
 
   @Post('sample-fictional')

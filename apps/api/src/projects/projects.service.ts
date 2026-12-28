@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import {
   LAND_USE_CATALOG,
+  type GeocodeResultDto,
   type GeoJsonFeatureCollection,
   type GeoJsonGeometry,
   type GridMetadata,
@@ -27,6 +28,7 @@ import {
   parseReliefImport,
   parseRiversGeoJson,
 } from '../gis/gis-parser.js';
+import { RealTerrainService } from '../gis/real-terrain.service.js';
 
 interface ProjectRow {
   id: string;
@@ -156,7 +158,105 @@ function mapRunRow(row: RunRow): SimulationRunDto {
 
 @Injectable()
 export class ProjectsService {
-  constructor(private readonly db: DatabaseService) {}
+  constructor(
+    private readonly db: DatabaseService,
+    private readonly realTerrainService: RealTerrainService,
+  ) {}
+
+  async geocodeLocation(query: string): Promise<GeocodeResultDto[]> {
+    try {
+      return await this.realTerrainService.geocodeLocation(query);
+    } catch (error) {
+      throw new BadRequestException(
+        error instanceof Error ? error.message : 'Erro ao buscar localização.',
+      );
+    }
+  }
+
+  async createRealTerrainProject(input: {
+    name?: string;
+    centerLat: number;
+    centerLng: number;
+    sizeMeters?: number;
+  }): Promise<ProjectDetailDto> {
+    let terrain;
+    try {
+      terrain = await this.realTerrainService.fetchRealTerrain(input);
+    } catch (error) {
+      throw new BadRequestException(
+        error instanceof Error
+          ? error.message
+          : 'Não foi possível carregar os dados abertos reais para esta região.',
+      );
+    }
+
+    const boundaryPolygon = terrain.boundaryGeoJson.features[0].geometry;
+    const projectRows = await this.db.query<ProjectRow>(
+      `INSERT INTO projects (name, description, is_fictional_sample, boundary_geom, grid_metadata)
+       VALUES ($1, $2, FALSE, ST_SetSRID(ST_GeomFromGeoJSON($3), 4326), $4::jsonb)
+       RETURNING id, name, description, is_fictional_sample, grid_metadata, created_at, updated_at`,
+      [
+        terrain.name,
+        terrain.description,
+        JSON.stringify(boundaryPolygon),
+        JSON.stringify(terrain.grid),
+      ],
+    );
+    const projectId = projectRows[0].id;
+
+    await this.db.query(
+      `INSERT INTO watershed_layers (project_id, layer_type, source_filename, is_fictional, raster_payload)
+       VALUES ($1, 'relief', 'aws-terrarium-srtm-dem-z13.dem', FALSE, $2::jsonb)`,
+      [projectId, JSON.stringify({ elevationMeters: terrain.elevationMeters })],
+    );
+
+    if (terrain.riversGeoJson.features.length > 0) {
+      const riversGeom = buildGeometryCollectionFromFeatures(terrain.riversGeoJson);
+      await this.db.query(
+        `INSERT INTO watershed_layers (project_id, layer_type, source_filename, is_fictional, geom_collection, geojson_payload)
+         VALUES ($1, 'rivers', 'openstreetmap-waterways.geojson', FALSE, ST_SetSRID(ST_GeomFromGeoJSON($2), 4326), $3::jsonb)`,
+        [projectId, JSON.stringify(riversGeom), JSON.stringify(terrain.riversGeoJson)],
+      );
+    } else {
+      await this.db.query(
+        `INSERT INTO watershed_layers (project_id, layer_type, source_filename, is_fictional, geojson_payload)
+         VALUES ($1, 'rivers', 'openstreetmap-waterways.geojson', FALSE, $2::jsonb)`,
+        [projectId, JSON.stringify(terrain.riversGeoJson)],
+      );
+    }
+
+    const landUseGeom =
+      terrain.landUseGeoJson.features.length > 0
+        ? JSON.stringify(buildGeometryCollectionFromFeatures(terrain.landUseGeoJson))
+        : null;
+
+    await this.db.query(
+      `INSERT INTO watershed_layers (project_id, layer_type, source_filename, is_fictional, geom_collection, geojson_payload, raster_payload)
+       VALUES (
+         $1,
+         'land_use',
+         'openstreetmap-landcover.geojson',
+         FALSE,
+         CASE WHEN $2::text IS NULL THEN NULL ELSE ST_SetSRID(ST_GeomFromGeoJSON($2), 4326) END,
+         $3::jsonb,
+         $4::jsonb
+       )`,
+      [
+        projectId,
+        landUseGeom,
+        JSON.stringify(terrain.landUseGeoJson),
+        JSON.stringify({ landUseGrid: terrain.landUseGrid }),
+      ],
+    );
+
+    await this.db.query(
+      `INSERT INTO rainfall_scenarios (project_id, name, total_mm, duration_hours, distribution_type)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [projectId, 'Chuva Intensa (90 mm / 2h)', 90, 2, 'scs_peak'],
+    );
+
+    return this.getProjectDetail(projectId);
+  }
 
   async listProjects(): Promise<ProjectSummaryDto[]> {
     const rows = await this.db.query<ProjectRow>(

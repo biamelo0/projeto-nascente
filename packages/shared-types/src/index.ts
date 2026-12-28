@@ -359,3 +359,9 @@ export interface RunComparisonResponseDto {
   restoredRun: SimulationRunDto;
   comparison: ScenarioComparisonMetrics;
 }
+
+export interface GeocodeResultDto {
+  displayName: string;
+  lat: number;
+  lng: number;
+}

@@ -80,6 +80,18 @@ export function App() {
   const [isDrawingRestoration, setIsDrawingRestoration] = useState(false);
   const [draftPolygonPoints, setDraftPolygonPoints] = useState<Array<[number, number]>>([]);
 
+  const [isPickingRealTerrain, setIsPickingRealTerrain] = useState(false);
+  const [realTerrainCenter, setRealTerrainCenter] = useState<[number, number] | null>([
+    -43.1855, -22.5112,
+  ]);
+  const [realTerrainSizeMeters, setRealTerrainSizeMeters] = useState(1600);
+  const [flyToTarget, setFlyToTarget] = useState<{
+    lng: number;
+    lat: number;
+    zoom?: number;
+    key: number;
+  } | null>(null);
+
   const [activeRun, setActiveRun] = useState<SimulationRunDetailDto | null>(null);
   const [isSubmittingRun, setIsSubmittingRun] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
@@ -306,7 +318,28 @@ export function App() {
     const created = await nascenteApi.createFictionalSampleProject();
     await refreshProjectList();
     setActiveProject(created);
+    setIsPickingRealTerrain(false);
     setLayers((prev) => ({ ...prev, basemap: false }));
+    setSelectedScenarioId(created.rainfallScenarios[0]?.id ?? null);
+    setSelectedRestorationPlanId(null);
+    setActiveRun(null);
+    setCompareBaselineRunId(null);
+    setCompareRestoredRunId(null);
+    setPlayhead(0);
+    setIsPlaying(false);
+  };
+
+  const handleLoadRealTerrain = async (payload: {
+    name?: string;
+    centerLat: number;
+    centerLng: number;
+    sizeMeters: number;
+  }) => {
+    const created = await nascenteApi.createRealTerrainProject(payload);
+    await refreshProjectList();
+    setActiveProject(created);
+    setIsPickingRealTerrain(false);
+    setLayers((prev) => ({ ...prev, basemap: true }));
     setSelectedScenarioId(created.rainfallScenarios[0]?.id ?? null);
     setSelectedRestorationPlanId(null);
     setActiveRun(null);
@@ -524,12 +557,43 @@ export function App() {
         <AreaStepPanel
           project={activeProject}
           loadingProject={loadingProject}
+          isPickingRealTerrain={isPickingRealTerrain}
+          realTerrainCenter={realTerrainCenter}
+          realTerrainSizeMeters={realTerrainSizeMeters}
+          onStartPickingRealTerrain={() => {
+            setIsDrawingRestoration(false);
+            setIsPickingRealTerrain(true);
+            setLayers((prev) => ({ ...prev, basemap: true }));
+            if (realTerrainCenter) {
+              setFlyToTarget({
+                lng: realTerrainCenter[0],
+                lat: realTerrainCenter[1],
+                zoom: 13.4,
+                key: Date.now(),
+              });
+            }
+          }}
+          onCancelPickingRealTerrain={() => setIsPickingRealTerrain(false)}
+          onSelectRealTerrainCenter={(lngLat) => {
+            setRealTerrainCenter(lngLat);
+            setFlyToTarget({
+              lng: lngLat[0],
+              lat: lngLat[1],
+              zoom: 13.6,
+              key: Date.now(),
+            });
+          }}
+          onChangeRealTerrainSize={setRealTerrainSizeMeters}
+          onLoadRealTerrain={handleLoadRealTerrain}
           onCreateFictionalSample={handleCreateFictionalSample}
           onCreateEmptyProject={handleCreateEmptyProject}
           onImportRelief={handleImportRelief}
           onImportRivers={handleImportRivers}
           onImportLandUse={handleImportLandUse}
-          onNextStep={() => setActiveStep('rain')}
+          onNextStep={() => {
+            setIsPickingRealTerrain(false);
+            setActiveStep('rain');
+          }}
         />
       )}
 
@@ -786,6 +850,9 @@ export function App() {
                     if (step.id !== 'reforestation') {
                       setIsDrawingRestoration(false);
                     }
+                    if (step.id !== 'area') {
+                      setIsPickingRealTerrain(false);
+                    }
                     setActiveStep(step.id);
                   }}
                   className={`flex w-full items-start gap-2.5 rounded-xl px-3 py-2.5 text-left transition ${
@@ -846,6 +913,11 @@ export function App() {
               isDrawingRestoration={isDrawingRestoration}
               draftPolygonPoints={draftPolygonPoints}
               onAddDraftPoint={handleAddDraftPoint}
+              isPickingRealTerrain={isPickingRealTerrain}
+              realTerrainCenter={realTerrainCenter}
+              realTerrainSizeMeters={realTerrainSizeMeters}
+              onPickRealTerrainCenter={(point) => setRealTerrainCenter(point)}
+              flyToTarget={flyToTarget}
             />
           )}
         </main>
@@ -863,6 +935,9 @@ export function App() {
         onSelectStep={(step) => {
           if (step !== 'reforestation') {
             setIsDrawingRestoration(false);
+          }
+          if (step !== 'area') {
+            setIsPickingRealTerrain(false);
           }
           setActiveStep(step);
         }}

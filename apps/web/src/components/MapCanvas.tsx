@@ -37,6 +37,11 @@ interface MapCanvasProps {
   isDrawingRestoration: boolean;
   draftPolygonPoints: Array<[number, number]>;
   onAddDraftPoint: (point: [number, number]) => void;
+  isPickingRealTerrain: boolean;
+  realTerrainCenter: [number, number] | null;
+  realTerrainSizeMeters: number;
+  onPickRealTerrainCenter: (point: [number, number]) => void;
+  flyToTarget: { lng: number; lat: number; zoom?: number; key: number } | null;
 }
 
 interface CellInspection {
@@ -80,6 +85,47 @@ function buildBasemapStyle(darkMode: boolean): maplibregl.StyleSpecification {
   };
 }
 
+function buildRealTerrainPreviewGeoJson(
+  center: [number, number] | null,
+  sizeMeters: number,
+) {
+  if (!center) {
+    return { type: 'FeatureCollection' as const, features: [] };
+  }
+  const [lng, lat] = center;
+  const halfLat = sizeMeters / 2 / 111320;
+  const halfLng = sizeMeters / 2 / (111320 * Math.max(0.2, Math.cos((lat * Math.PI) / 180)));
+  return {
+    type: 'FeatureCollection' as const,
+    features: [
+      {
+        type: 'Feature' as const,
+        properties: { kind: 'box' },
+        geometry: {
+          type: 'Polygon' as const,
+          coordinates: [
+            [
+              [lng - halfLng, lat - halfLat],
+              [lng + halfLng, lat - halfLat],
+              [lng + halfLng, lat + halfLat],
+              [lng - halfLng, lat + halfLat],
+              [lng - halfLng, lat - halfLat],
+            ],
+          ],
+        },
+      },
+      {
+        type: 'Feature' as const,
+        properties: { kind: 'center' },
+        geometry: {
+          type: 'Point' as const,
+          coordinates: [lng, lat],
+        },
+      },
+    ],
+  };
+}
+
 export function MapCanvas({
   darkMode,
   layers,
@@ -92,6 +138,11 @@ export function MapCanvas({
   isDrawingRestoration,
   draftPolygonPoints,
   onAddDraftPoint,
+  isPickingRealTerrain,
+  realTerrainCenter,
+  realTerrainSizeMeters,
+  onPickRealTerrainCenter,
+  flyToTarget,
 }: MapCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const floodCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -168,6 +219,24 @@ export function MapCanvas({
     return { type: 'FeatureCollection' as const, features };
   }, [draftPolygonPoints]);
 
+  const realTerrainPreviewGeoJson = useMemo(
+    () =>
+      isPickingRealTerrain
+        ? buildRealTerrainPreviewGeoJson(realTerrainCenter, realTerrainSizeMeters)
+        : { type: 'FeatureCollection' as const, features: [] },
+    [isPickingRealTerrain, realTerrainCenter, realTerrainSizeMeters],
+  );
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !flyToTarget) return;
+    map.flyTo({
+      center: [flyToTarget.lng, flyToTarget.lat],
+      zoom: flyToTarget.zoom ?? 13.5,
+      duration: 900,
+    });
+  }, [flyToTarget]);
+
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
@@ -219,6 +288,9 @@ export function MapCanvas({
     if (!map || !map.isStyleLoaded() || !floodCanvas) return;
 
     const layerIds = [
+      'nascente-pick-center',
+      'nascente-pick-outline',
+      'nascente-pick-fill',
       'nascente-draft-points',
       'nascente-draft-line',
       'nascente-draft-fill',
@@ -236,6 +308,7 @@ export function MapCanvas({
     }
 
     const sourceIds = [
+      'nascente-pick',
       'nascente-draft',
       'nascente-restoration',
       'nascente-flood',
@@ -248,7 +321,43 @@ export function MapCanvas({
       if (map.getSource(id)) map.removeSource(id);
     }
 
-    if (!project?.grid) return;
+    const addPickerLayers = () => {
+      map.addSource('nascente-pick', {
+        type: 'geojson',
+        data: realTerrainPreviewGeoJson as unknown as maplibregl.GeoJSONSourceSpecification['data'],
+      });
+      map.addLayer({
+        id: 'nascente-pick-fill',
+        type: 'fill',
+        source: 'nascente-pick',
+        filter: ['==', ['get', 'kind'], 'box'],
+        paint: { 'fill-color': '#0284c7', 'fill-opacity': 0.16 },
+      });
+      map.addLayer({
+        id: 'nascente-pick-outline',
+        type: 'line',
+        source: 'nascente-pick',
+        filter: ['==', ['get', 'kind'], 'box'],
+        paint: { 'line-color': '#0369a1', 'line-width': 2.5, 'line-dasharray': [4, 2] },
+      });
+      map.addLayer({
+        id: 'nascente-pick-center',
+        type: 'circle',
+        source: 'nascente-pick',
+        filter: ['==', ['get', 'kind'], 'center'],
+        paint: {
+          'circle-radius': 6,
+          'circle-color': '#0284c7',
+          'circle-stroke-color': '#ffffff',
+          'circle-stroke-width': 2.5,
+        },
+      });
+    };
+
+    if (!project?.grid) {
+      addPickerLayers();
+      return;
+    }
     const coords = bboxToImageCoordinates(project.grid.bbox);
 
     if (reliefUrl) {
@@ -406,6 +515,8 @@ export function MapCanvas({
         'circle-stroke-width': 2.5,
       },
     });
+
+    addPickerLayers();
   }, [
     styleRevision,
     project?.id,
@@ -484,14 +595,33 @@ export function MapCanvas({
 
   useEffect(() => {
     const map = mapRef.current;
+    if (!map || !map.isStyleLoaded()) return;
+    const pickSource = map.getSource('nascente-pick') as maplibregl.GeoJSONSource | undefined;
+    if (pickSource) {
+      pickSource.setData(
+        realTerrainPreviewGeoJson as unknown as Parameters<maplibregl.GeoJSONSource['setData']>[0],
+      );
+    }
+  }, [realTerrainPreviewGeoJson]);
+
+  useEffect(() => {
+    const map = mapRef.current;
     if (!map) return;
 
-    map.getCanvas().style.cursor = isDrawingRestoration ? 'crosshair' : '';
+    map.getCanvas().style.cursor =
+      isDrawingRestoration || isPickingRealTerrain ? 'crosshair' : '';
     if (!isDrawingRestoration) {
       setOutsideDrawWarning(false);
     }
 
     const handleClick = (e: maplibregl.MapMouseEvent) => {
+      if (isPickingRealTerrain) {
+        onPickRealTerrainCenter([
+          Number(e.lngLat.lng.toFixed(6)),
+          Number(e.lngLat.lat.toFixed(6)),
+        ]);
+        return;
+      }
       if (!isDrawingRestoration || !project?.grid) return;
       const cellIdx = locateCellAtLngLat(e.lngLat.lng, e.lngLat.lat, project.grid);
       if (cellIdx === null) {
@@ -512,7 +642,13 @@ export function MapCanvas({
         map.getCanvas().style.cursor = '';
       }
     };
-  }, [isDrawingRestoration, project?.grid, onAddDraftPoint]);
+  }, [
+    isDrawingRestoration,
+    isPickingRealTerrain,
+    project?.grid,
+    onAddDraftPoint,
+    onPickRealTerrainCenter,
+  ]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -652,7 +788,13 @@ export function MapCanvas({
         )}
       </div>
 
-      {isDrawingRestoration && (
+      {isPickingRealTerrain && (
+        <div className="pointer-events-none absolute left-1/2 top-3 z-20 -translate-x-1/2 rounded-full border border-sky-500/50 bg-sky-700 px-3.5 py-1.5 text-xs font-semibold text-white shadow-lg">
+          Clique em qualquer ponto do mapa para posicionar o recorte de terreno real (SRTM + OSM)
+        </div>
+      )}
+
+      {!isPickingRealTerrain && isDrawingRestoration && (
         <div
           className={`pointer-events-none absolute left-1/2 top-3 z-20 -translate-x-1/2 rounded-full border px-3.5 py-1.5 text-xs font-semibold text-white shadow-lg ${
             outsideDrawWarning
@@ -666,9 +808,15 @@ export function MapCanvas({
         </div>
       )}
 
-      {!isDrawingRestoration && project?.isFictionalSample && (
+      {!isPickingRealTerrain && !isDrawingRestoration && project?.isFictionalSample && (
         <div className="pointer-events-none absolute left-1/2 top-3 z-10 -translate-x-1/2 rounded-full border border-amber-500/40 bg-[var(--bg-card)]/95 px-3 py-1 text-[11px] font-semibold text-amber-800 shadow-sm backdrop-blur-sm dark:text-amber-300">
           Dados Fictícios • Exemplo Educativo
+        </div>
+      )}
+
+      {!isPickingRealTerrain && !isDrawingRestoration && project && !project.isFictionalSample && (
+        <div className="pointer-events-none absolute left-1/2 top-3 z-10 -translate-x-1/2 rounded-full border border-emerald-500/40 bg-[var(--bg-card)]/95 px-3 py-1 text-[11px] font-semibold text-emerald-800 shadow-sm backdrop-blur-sm dark:text-emerald-300">
+          Terreno Real • SRTM + OpenStreetMap (Modelo não calibrado)
         </div>
       )}
 

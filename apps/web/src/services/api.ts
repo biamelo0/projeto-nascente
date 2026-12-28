@@ -1,4 +1,5 @@
 import type {
+  GeocodeResultDto,
   HealthCheckResponse,
   LandUseCode,
   ProjectDetailDto,
@@ -59,6 +60,23 @@ export const nascenteApi = {
     return request<ProjectSummaryDto>('/projects', {
       method: 'POST',
       body: JSON.stringify({ name, description }),
+    });
+  },
+
+  geocodeLocation(query: string): Promise<GeocodeResultDto[]> {
+    const params = new URLSearchParams({ q: query });
+    return request<GeocodeResultDto[]>(`/projects/geocode?${params.toString()}`);
+  },
+
+  createRealTerrainProject(payload: {
+    name?: string;
+    centerLat: number;
+    centerLng: number;
+    sizeMeters?: number;
+  }): Promise<ProjectDetailDto> {
+    return request<ProjectDetailDto>('/projects/real-terrain', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     });
   },
 

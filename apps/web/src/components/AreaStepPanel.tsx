@@ -3,20 +3,39 @@ import {
   AlertCircle,
   ArrowRight,
   CheckCircle2,
+  Compass,
   FileUp,
   FlaskConical,
   FolderPlus,
+  Globe2,
   Loader2,
+  MapPin,
   Mountain,
+  Search,
   Trees,
   Waves,
+  X,
 } from 'lucide-react';
-import type { ProjectDetailDto } from '@nascente/shared-types';
+import type { GeocodeResultDto, ProjectDetailDto } from '@nascente/shared-types';
+import { nascenteApi } from '../services/api';
 import { summarizeLandUseComposition } from '../utils/map-rendering';
 
 interface AreaStepPanelProps {
   project: ProjectDetailDto | null;
   loadingProject: boolean;
+  isPickingRealTerrain: boolean;
+  realTerrainCenter: [number, number] | null;
+  realTerrainSizeMeters: number;
+  onStartPickingRealTerrain: () => void;
+  onCancelPickingRealTerrain: () => void;
+  onSelectRealTerrainCenter: (lngLat: [number, number], label?: string) => void;
+  onChangeRealTerrainSize: (sizeMeters: number) => void;
+  onLoadRealTerrain: (payload: {
+    name?: string;
+    centerLat: number;
+    centerLng: number;
+    sizeMeters: number;
+  }) => Promise<void>;
   onCreateFictionalSample: () => Promise<void>;
   onCreateEmptyProject: (name: string, description: string) => Promise<void>;
   onImportRelief: (file: File) => Promise<void>;
@@ -25,9 +44,49 @@ interface AreaStepPanelProps {
   onNextStep: () => void;
 }
 
+const REAL_BRAZIL_PRESETS: Array<{
+  label: string;
+  subtitle: string;
+  lat: number;
+  lng: number;
+}> = [
+  {
+    label: 'Petrópolis (RJ)',
+    subtitle: 'Vale do Rio Quitandinha',
+    lat: -22.5112,
+    lng: -43.1855,
+  },
+  {
+    label: 'Blumenau (SC)',
+    subtitle: 'Ribeirão Garcia',
+    lat: -26.9295,
+    lng: -49.0665,
+  },
+  {
+    label: 'Serra da Cantareira (SP)',
+    subtitle: 'Córrego Engordador',
+    lat: -23.4385,
+    lng: -46.6345,
+  },
+  {
+    label: 'São Sebastião (SP)',
+    subtitle: 'Barra do Sahy',
+    lat: -23.7705,
+    lng: -45.6915,
+  },
+];
+
 export function AreaStepPanel({
   project,
   loadingProject,
+  isPickingRealTerrain,
+  realTerrainCenter,
+  realTerrainSizeMeters,
+  onStartPickingRealTerrain,
+  onCancelPickingRealTerrain,
+  onSelectRealTerrainCenter,
+  onChangeRealTerrainSize,
+  onLoadRealTerrain,
   onCreateFictionalSample,
   onCreateEmptyProject,
   onImportRelief,
@@ -38,6 +97,10 @@ export function AreaStepPanel({
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
   const [showNewForm, setShowNewForm] = useState(false);
+  const [realTerrainName, setRealTerrainName] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<GeocodeResultDto[]>([]);
+  const [searching, setSearching] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -55,6 +118,41 @@ export function AreaStepPanel({
     } finally {
       setBusyAction(null);
     }
+  };
+
+  const handleSearchPlace = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (searchQuery.trim().length < 2) return;
+    setSearching(true);
+    setErrorMsg(null);
+    try {
+      const results = await nascenteApi.geocodeLocation(searchQuery);
+      setSearchResults(results);
+      if (results.length === 0) {
+        setErrorMsg('Nenhum local encontrado no Brasil para essa busca.');
+      }
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : 'Erro na busca de endereço.');
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const handleConfirmRealTerrain = async () => {
+    if (!realTerrainCenter) {
+      setErrorMsg('Clique em um ponto no mapa ou escolha um local acima.');
+      return;
+    }
+    await runAction('real-terrain', async () => {
+      await onLoadRealTerrain({
+        name: realTerrainName.trim() || undefined,
+        centerLng: realTerrainCenter[0],
+        centerLat: realTerrainCenter[1],
+        sizeMeters: realTerrainSizeMeters,
+      });
+      setRealTerrainName('');
+      setSearchResults([]);
+    });
   };
 
   const handleCreateProjectSubmit = async (e: React.FormEvent) => {
@@ -95,32 +193,169 @@ export function AreaStepPanel({
         </div>
       )}
 
+      {isPickingRealTerrain && (
+        <section className="space-y-3 rounded-xl border border-sky-500/40 bg-sky-500/8 p-4">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--water-primary)]">
+                Dados Abertos Reais • SRTM + OpenStreetMap
+              </span>
+              <h2 className="mt-0.5 text-sm font-bold text-[var(--text-primary)]">
+                Escolher terreno real no mapa
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={onCancelPickingRealTerrain}
+              className="rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]"
+              aria-label="Fechar seleção de terreno real"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+            Busque uma cidade/bairro ou clique diretamente em qualquer ponto do mapa para baixar o
+            relevo real (SRTM/Terrarium) e os rios/uso do solo reais do OpenStreetMap.
+          </p>
+
+          <form onSubmit={handleSearchPlace} className="flex gap-1.5">
+            <input
+              type="text"
+              placeholder="Buscar cidade, bairro ou rio..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] focus:border-[var(--water-primary)] focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={searching}
+              className="inline-flex items-center gap-1 rounded-lg bg-[var(--water-primary)] px-2.5 py-1.5 text-xs font-semibold text-white transition hover:brightness-110 disabled:opacity-55"
+            >
+              {searching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
+            </button>
+          </form>
+
+          {searchResults.length > 0 && (
+            <div className="max-h-36 space-y-1 overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1.5">
+              {searchResults.map((item) => (
+                <button
+                  key={`${item.lat}-${item.lng}-${item.displayName}`}
+                  type="button"
+                  onClick={() => {
+                    const shortName = item.displayName.split(',').slice(0, 2).join(', ');
+                    setRealTerrainName(shortName);
+                    onSelectRealTerrainCenter([item.lng, item.lat], shortName);
+                    setSearchResults([]);
+                  }}
+                  className="flex w-full items-start gap-1.5 rounded-md px-2 py-1.5 text-left text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-muted)]"
+                >
+                  <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--water-primary)]" />
+                  <span className="line-clamp-2">{item.displayName}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-semibold text-[var(--text-primary)]">
+              Atalhos de terrenos reais no Brasil
+            </p>
+            <div className="grid grid-cols-2 gap-1.5">
+              {REAL_BRAZIL_PRESETS.map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => {
+                    setRealTerrainName(`${preset.label} — ${preset.subtitle}`);
+                    onSelectRealTerrainCenter([preset.lng, preset.lat], preset.label);
+                  }}
+                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-2 text-left transition hover:border-[var(--water-primary)]"
+                >
+                  <div className="text-[11px] font-semibold text-[var(--text-primary)]">
+                    {preset.label}
+                  </div>
+                  <div className="truncate text-[10px] text-[var(--text-secondary)]">
+                    {preset.subtitle}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-[var(--text-primary)]">Tamanho do recorte</span>
+              <span className="font-mono font-bold text-[var(--water-primary)]">
+                {(realTerrainSizeMeters / 1000).toFixed(1)} × {(realTerrainSizeMeters / 1000).toFixed(1)} km
+              </span>
+            </div>
+            <input
+              type="range"
+              min={800}
+              max={2800}
+              step={200}
+              value={realTerrainSizeMeters}
+              onChange={(e) => onChangeRealTerrainSize(Number(e.target.value))}
+              className="w-full accent-[#0e7490]"
+            />
+          </div>
+
+          <input
+            type="text"
+            placeholder="Nome do projeto (opcional)"
+            value={realTerrainName}
+            onChange={(e) => setRealTerrainName(e.target.value)}
+            className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1.5 text-xs text-[var(--text-primary)] focus:border-[var(--water-primary)] focus:outline-none"
+          />
+
+          {realTerrainCenter && (
+            <div className="rounded-lg bg-[var(--bg-card)] px-2.5 py-1.5 font-mono text-[10px] text-[var(--text-secondary)]">
+              Centro selecionado: {realTerrainCenter[1].toFixed(5)}, {realTerrainCenter[0].toFixed(5)}
+            </div>
+          )}
+
+          <button
+            type="button"
+            disabled={!realTerrainCenter || busyAction !== null}
+            onClick={() => void handleConfirmRealTerrain()}
+            className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[var(--forest-primary)] px-3 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-[var(--forest-hover)] disabled:cursor-not-allowed disabled:opacity-55"
+          >
+            {busyAction === 'real-terrain' ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Globe2 className="h-4 w-4" />
+            )}
+            {busyAction === 'real-terrain'
+              ? 'Baixando relevo SRTM e OSM...'
+              : 'Carregar Terreno Real Selecionado'}
+          </button>
+        </section>
+      )}
+
       {!project ? (
         <section className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
           <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--water-primary)]">
             Etapa 1 • Área de Estudo
           </span>
           <h2 className="text-sm font-bold text-[var(--text-primary)]">
-            Comece carregando uma microbacia
+            Escolha um terreno real ou importe arquivos
           </h2>
           <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-            Importe arquivos próprios de relevo, rios e uso do solo ou explore imediatamente a
-            microbacia sintética de exemplo (dados fictícios).
+            Carregue dados reais de elevação (SRTM) e hidrografia/uso do solo (OpenStreetMap) de
+            qualquer ponto do mapa, importe seus próprios arquivos GIS ou use o exemplo fictício.
           </p>
 
-          <button
-            type="button"
-            disabled={busyAction !== null}
-            onClick={() => void runAction('sample', onCreateFictionalSample)}
-            className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[var(--forest-primary)] px-3 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-[var(--forest-hover)] disabled:opacity-60"
-          >
-            {busyAction === 'sample' ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <FlaskConical className="h-4 w-4" />
-            )}
-            Carregar Microbacia Exemplo (Dados Fictícios)
-          </button>
+          {!isPickingRealTerrain && (
+            <button
+              type="button"
+              onClick={onStartPickingRealTerrain}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[var(--forest-primary)] px-3 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-[var(--forest-hover)]"
+            >
+              <Globe2 className="h-4 w-4" />
+              Escolher Terreno Real no Mapa (SRTM + OSM)
+            </button>
+          )}
 
           <button
             type="button"
@@ -128,7 +363,7 @@ export function AreaStepPanel({
             className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-2 text-xs font-semibold text-[var(--text-primary)] transition hover:bg-[var(--bg-muted)]"
           >
             <FolderPlus className="h-4 w-4 text-[var(--water-primary)]" />
-            Criar projeto e importar arquivos
+            Criar projeto e importar arquivos GIS
           </button>
 
           {showNewForm && (
@@ -157,6 +392,20 @@ export function AreaStepPanel({
               </button>
             </form>
           )}
+
+          <button
+            type="button"
+            disabled={busyAction !== null}
+            onClick={() => void runAction('sample', onCreateFictionalSample)}
+            className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-amber-500/35 bg-amber-500/8 px-3 py-2 text-xs font-semibold text-amber-900 transition hover:bg-amber-500/15 disabled:opacity-60 dark:text-amber-200"
+          >
+            {busyAction === 'sample' ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <FlaskConical className="h-4 w-4" />
+            )}
+            Carregar Microbacia Exemplo (Dados Fictícios)
+          </button>
         </section>
       ) : (
         <>
@@ -170,9 +419,13 @@ export function AreaStepPanel({
                   {project.name}
                 </h2>
               </div>
-              {project.isFictionalSample && (
+              {project.isFictionalSample ? (
                 <span className="shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300">
                   Fictício
+                </span>
+              ) : (
+                <span className="shrink-0 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                  Terreno Real
                 </span>
               )}
             </div>
@@ -212,11 +465,22 @@ export function AreaStepPanel({
                 </div>
               </div>
             )}
+
+            {!isPickingRealTerrain && (
+              <button
+                type="button"
+                onClick={onStartPickingRealTerrain}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs font-semibold text-sky-900 transition hover:bg-sky-500/18 dark:text-sky-200"
+              >
+                <Compass className="h-3.5 w-3.5" />
+                Escolher outro terreno real no mapa (SRTM + OSM)
+              </button>
+            )}
           </section>
 
           <section className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
             <h3 className="text-xs font-bold uppercase tracking-wide text-[var(--text-primary)]">
-              Arquivos da Bacia
+              Camadas e Arquivos GIS
             </h3>
 
             <input
