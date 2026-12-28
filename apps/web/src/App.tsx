@@ -59,7 +59,7 @@ export function App() {
   const [activeStep, setActiveStep] = useState<WorkflowStep>('area');
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [layers, setLayers] = useState<LayerVisibility>({
-    basemap: false,
+    basemap: true,
     relief: true,
     rivers: true,
     landUse: true,
@@ -170,7 +170,7 @@ export function App() {
       try {
         const detail = await nascenteApi.getProjectDetail(projectId);
         setActiveProject(detail);
-        setLayers((prev) => ({ ...prev, basemap: !detail.isFictionalSample }));
+        setLayers((prev) => ({ ...prev, basemap: true }));
         setSelectedScenarioId((prev) =>
           detail.rainfallScenarios.some((s) => s.id === prev)
             ? prev
@@ -216,8 +216,9 @@ export function App() {
       if (healthData.dependencies.postgres.status === 'up') {
         const list = await nascenteApi.listProjects();
         setProjects(list);
-        if (list.length > 0) {
-          await loadProjectDetail(list[0].id);
+        const preferred = list.find((p) => !p.isFictionalSample) ?? list[0];
+        if (preferred) {
+          await loadProjectDetail(preferred.id);
         }
       }
     } catch (error) {
@@ -328,12 +329,40 @@ export function App() {
     setProjects(list);
   }, []);
 
+  const handleClearActiveProject = () => {
+    stopPolling();
+    setIsPlaying(false);
+    setIsDrawingRestoration(false);
+    setDraftPolygonPoints([]);
+    setActiveProject(null);
+    setActiveRun(null);
+    setSelectedScenarioId(null);
+    setSelectedRestorationPlanId(null);
+    setCompareBaselineRunId(null);
+    setCompareRestoredRunId(null);
+    setCompareBaselineDetail(null);
+    setCompareRestoredDetail(null);
+    setComparisonData(null);
+    setPlayhead(0);
+    setLayers((prev) => ({ ...prev, basemap: true }));
+    setActiveStep('area');
+  };
+
+  const handleDeleteActiveProject = async () => {
+    if (!activeProject) return;
+    const idToDelete = activeProject.id;
+    await nascenteApi.deleteProject(idToDelete);
+    const list = await nascenteApi.listProjects();
+    setProjects(list);
+    handleClearActiveProject();
+  };
+
   const handleCreateFictionalSample = async () => {
     const created = await nascenteApi.createFictionalSampleProject();
     await refreshProjectList();
     setActiveProject(created);
     setIsPickingRealTerrain(false);
-    setLayers((prev) => ({ ...prev, basemap: false }));
+    setLayers((prev) => ({ ...prev, basemap: true }));
     setSelectedScenarioId(created.rainfallScenarios[0]?.id ?? null);
     setSelectedRestorationPlanId(null);
     setActiveRun(null);
@@ -731,6 +760,8 @@ export function App() {
           onImportRelief={handleImportRelief}
           onImportRivers={handleImportRivers}
           onImportLandUse={handleImportLandUse}
+          onClearSelection={handleClearActiveProject}
+          onDeleteProject={handleDeleteActiveProject}
           onNextStep={() => {
             setIsPickingRealTerrain(false);
             setActiveStep('rain');
@@ -923,13 +954,11 @@ export function App() {
         <div className="hidden items-center gap-2 md:flex">
           <span className="text-xs text-[var(--text-secondary)]">Projeto:</span>
           <select
-            value={activeProject?.id ?? ''}
+            value={activeProject?.id ?? '__clear__'}
             onChange={(e) => {
               const id = e.target.value;
-              if (id === '__new__') {
-                setActiveProject(null);
-                setActiveRun(null);
-                setActiveStep('area');
+              if (id === '__clear__') {
+                handleClearActiveProject();
               } else if (id) {
                 void loadProjectDetail(id);
               }
@@ -937,13 +966,12 @@ export function App() {
             aria-label="Selecionar projeto"
             className="max-w-xs rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)]"
           >
-            {projects.length === 0 && <option value="">Nenhuma bacia carregada</option>}
+            <option value="__clear__">Mapa livre (nenhuma área selecionada)</option>
             {projects.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
               </option>
             ))}
-            <option value="__new__">+ Nova bacia / Exemplo fictício</option>
           </select>
         </div>
 
@@ -1054,8 +1082,8 @@ export function App() {
               darkMode={darkMode}
               layers={layers}
               onToggleLayer={handleToggleLayer}
-              project={activeProject}
-              frames={activeRun?.frames ?? []}
+              project={isPickingRealTerrain ? null : activeProject}
+              frames={isPickingRealTerrain ? [] : (activeRun?.frames ?? [])}
               playhead={playhead}
               animationPhase={animationPhase}
               selectedRestorationPlanId={selectedRestorationPlanId}
