@@ -9,6 +9,7 @@ import {
   buildBoundaryFeatureCollection,
   findCellsInsideGeometry,
 } from './gis-parser.js';
+import { conditionRealDemForHydrology } from './dem-conditioning.js';
 import {
   decodePng,
   decodeTerrariumElevationMeters,
@@ -268,19 +269,26 @@ export class RealTerrainService {
       bbox,
     };
 
-    const [elevationMeters, osmData] = await Promise.all([
+    const [rawElevationMeters, osmData] = await Promise.all([
       this.fetchTerrariumElevationGrid(grid),
       this.fetchOverpassFeatures(bbox),
     ]);
 
-    const { riversGeoJson, landUseGeoJson, landUseGrid, osmCoveragePercent } =
+    const { riversGeoJson, landUseGeoJson, landUseGrid, riverCellIndices, osmCoveragePercent } =
       this.buildOsmLayers(grid, osmData);
+
+    const elevationMeters = conditionRealDemForHydrology(
+      rawElevationMeters,
+      grid.rows,
+      grid.cols,
+      riverCellIndices,
+    );
 
     const projectName =
       request.name?.trim() ||
       `Terreno Real (${centerLat.toFixed(4)}, ${centerLng.toFixed(4)})`;
 
-    const description = `Terreno real obtido de dados abertos: relevo SRTM/Copernicus (AWS Terrarium DEM z${TERRARIUM_ZOOM}) e hidrografia/uso do solo OpenStreetMap (${riversGeoJson.features.length} trechos de curso d’água, ${osmCoveragePercent.toFixed(0)}% da grade com cobertura mapeada no OSM). Parâmetros SCS-CN didáticos e não calibrados.`;
+    const description = `Terreno real obtido de dados abertos: relevo SRTM/Copernicus (AWS Terrarium DEM z${TERRARIUM_ZOOM}) condicionado hidrologicamente via Priority-Flood (remoção de ruídos/depressões artificiais de radar) e hidrografia/uso do solo OpenStreetMap (${riversGeoJson.features.length} trechos de curso d’água, ${osmCoveragePercent.toFixed(0)}% da grade mapeada pelo OSM). Parâmetros SCS-CN didáticos e não calibrados.`;
 
     return {
       name: projectName,
@@ -362,8 +370,9 @@ export class RealTerrainService {
       `  way["natural"~"^(wood|water|grassland|scrub|heath|wetland|sand|bare_rock|scree)$"](${southWestNorthEast});`,
       `  way["landuse"~"^(forest|meadow|grass|farmland|orchard|vineyard|pasture|residential|commercial|industrial|retail|construction|quarry|brownfield|basin|reservoir|recreation_ground|village_green|railway)$"](${southWestNorthEast});`,
       `  way["leisure"~"^(park|nature_reserve|pitch|garden|golf_course)$"](${southWestNorthEast});`,
+      `  way["highway"~"^(residential|tertiary|secondary|primary|living_street)$"](${southWestNorthEast});`,
       ');',
-      'out geom qt 600;',
+      'out geom qt 900;',
     ].join('\n');
 
     for (const endpoint of OVERPASS_ENDPOINTS) {
@@ -405,9 +414,11 @@ export class RealTerrainService {
     riversGeoJson: GeoJsonFeatureCollection;
     landUseGeoJson: GeoJsonFeatureCollection;
     landUseGrid: LandUseCode[];
+    riverCellIndices: number[];
     osmCoveragePercent: number;
   } {
     const riverFeatures: GeoJsonFeature[] = [];
+    const urbanRoadLines: number[][][] = [];
     const landUseCandidates: Array<{
       feature: GeoJsonFeature;
       code: LandUseCode;
@@ -435,6 +446,11 @@ export class RealTerrainService {
             coordinates: coords,
           },
         });
+        continue;
+      }
+
+      if (tags.highway) {
+        urbanRoadLines.push(coords);
         continue;
       }
 
@@ -470,6 +486,14 @@ export class RealTerrainService {
     const landUseGrid: LandUseCode[] = new Array(cellCount).fill('pasture_good');
     const mappedCells = new Uint8Array(cellCount);
 
+    for (const roadCoords of urbanRoadLines) {
+      const roadCells = rasterizeLineCells(roadCoords, grid);
+      for (const idx of roadCells) {
+        landUseGrid[idx] = 'urban_impervious';
+        mappedCells[idx] = 1;
+      }
+    }
+
     for (const item of landUseCandidates) {
       const cells = findCellsInsideGeometry(item.feature.geometry, grid);
       for (const idx of cells) {
@@ -478,12 +502,14 @@ export class RealTerrainService {
       }
     }
 
+    const riverCellSet = new Set<number>();
     for (const river of riverFeatures) {
       const coords = river.geometry.coordinates as number[][];
       const riverCells = rasterizeLineCells(coords, grid);
       for (const idx of riverCells) {
         landUseGrid[idx] = 'water_channel';
         mappedCells[idx] = 1;
+        riverCellSet.add(idx);
       }
     }
 
@@ -502,6 +528,7 @@ export class RealTerrainService {
         features: landUseCandidates.map((c) => c.feature),
       },
       landUseGrid,
+      riverCellIndices: Array.from(riverCellSet),
       osmCoveragePercent: (mappedCount / cellCount) * 100,
     };
   }
