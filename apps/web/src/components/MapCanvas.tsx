@@ -1,6 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
-import { CloudRain, Droplets, Layers, Map as MapIcon, Mountain, Trees, Waves } from 'lucide-react';
+import {
+  Box,
+  CloudRain,
+  Droplets,
+  Layers,
+  Map as MapIcon,
+  Mountain,
+  Trees,
+  Waves,
+} from 'lucide-react';
 import {
   LAND_USE_CATALOG,
   type HydraulicStructureType,
@@ -30,6 +39,8 @@ export interface LayerVisibility {
 
 interface MapCanvasProps {
   darkMode: boolean;
+  view3D: boolean;
+  onToggleView3D: (enabled: boolean) => void;
   layers: LayerVisibility;
   onToggleLayer: (layer: keyof LayerVisibility) => void;
   project: ProjectDetailDto | null;
@@ -63,7 +74,11 @@ interface CellInspection {
   severityLabel: string | null;
 }
 
-function buildBasemapStyle(darkMode: boolean, showBasemap: boolean): maplibregl.StyleSpecification {
+function buildBasemapStyle(
+  darkMode: boolean,
+  showBasemap: boolean,
+  view3D: boolean,
+): maplibregl.StyleSpecification {
   return {
     version: 8,
     sources: {
@@ -72,6 +87,22 @@ function buildBasemapStyle(darkMode: boolean, showBasemap: boolean): maplibregl.
         tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
         tileSize: 256,
         attribution: '© OpenStreetMap contributors',
+      },
+      satellite: {
+        type: 'raster',
+        tiles: [
+          'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        ],
+        tileSize: 256,
+        maxzoom: 18,
+        attribution: '© Esri World Imagery',
+      },
+      'nascente-terrain-3d': {
+        type: 'raster-dem',
+        tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],
+        encoding: 'terrarium',
+        tileSize: 256,
+        maxzoom: 14,
       },
     },
     layers: [
@@ -86,11 +117,20 @@ function buildBasemapStyle(darkMode: boolean, showBasemap: boolean): maplibregl.
         id: 'osm-tiles',
         type: 'raster',
         source: 'osm',
-        layout: { visibility: showBasemap ? 'visible' : 'none' },
+        layout: { visibility: !view3D && showBasemap ? 'visible' : 'none' },
         paint: {
           'raster-opacity': darkMode ? 0.35 : 0.62,
           'raster-saturation': darkMode ? -0.6 : -0.35,
           'raster-brightness-max': darkMode ? 0.55 : 0.96,
+        },
+      },
+      {
+        id: 'satellite-tiles',
+        type: 'raster',
+        source: 'satellite',
+        layout: { visibility: view3D ? 'visible' : 'none' },
+        paint: {
+          'raster-opacity': 1,
         },
       },
     ],
@@ -140,6 +180,8 @@ function buildRealTerrainPreviewGeoJson(
 
 export function MapCanvas({
   darkMode,
+  view3D,
+  onToggleView3D,
   layers,
   onToggleLayer,
   project,
@@ -169,6 +211,8 @@ export function MapCanvas({
   const mapRef = useRef<maplibregl.Map | null>(null);
   const styleReadyRef = useRef(false);
   const prevDarkModeRef = useRef(darkMode);
+  const prevView3DRef = useRef(view3D);
+  const pending3DCenterRef = useRef<[number, number] | null>(null);
   const [styleRevision, setStyleRevision] = useState(0);
   const [layersOpen, setLayersOpen] = useState(true);
   const [inspection, setInspection] = useState<CellInspection | null>(null);
@@ -288,9 +332,10 @@ export function MapCanvas({
 
     const map = new maplibregl.Map({
       container: containerRef.current,
-      style: buildBasemapStyle(darkMode, layers.basemap),
+      style: buildBasemapStyle(darkMode, layers.basemap, view3D),
       center: [-46.646, -23.5565],
       zoom: 13.5,
+      maxPitch: 75,
       attributionControl: { compact: true },
     });
 
@@ -318,7 +363,7 @@ export function MapCanvas({
     const map = mapRef.current;
     if (!map) return;
     styleReadyRef.current = false;
-    map.setStyle(buildBasemapStyle(darkMode, layers.basemap));
+    map.setStyle(buildBasemapStyle(darkMode, layers.basemap, view3D));
   }, [darkMode]);
 
   useEffect(() => {
@@ -691,14 +736,59 @@ export function MapCanvas({
         map.setLayoutProperty(layerId, 'visibility', visible ? 'visible' : 'none');
       }
     };
-    setVis('osm-tiles', layers.basemap);
+    setVis('osm-tiles', !view3D && layers.basemap);
+    setVis('satellite-tiles', view3D);
     setVis('nascente-radar-clouds', layers.rainClouds);
     setVis('nascente-relief', layers.relief);
     setVis('nascente-landuse', layers.landUse);
     setVis('nascente-rivers', layers.rivers);
     setVis('nascente-rivers-glow', layers.rivers);
     setVis('nascente-flood', layers.flood);
-  }, [layers, styleRevision]);
+
+    if (map.getLayer('nascente-relief')) {
+      map.setPaintProperty('nascente-relief', 'raster-opacity', view3D ? 0.18 : 0.88);
+    }
+    if (map.getLayer('nascente-landuse')) {
+      map.setPaintProperty('nascente-landuse', 'raster-opacity', view3D ? 0.16 : 0.52);
+    }
+
+    if (view3D && map.getSource('nascente-terrain-3d')) {
+      map.setTerrain({ source: 'nascente-terrain-3d', exaggeration: 1.5 });
+    } else {
+      map.setTerrain(null);
+    }
+  }, [layers, view3D, styleRevision]);
+
+  useEffect(() => {
+    if (prevView3DRef.current === view3D) return;
+    prevView3DRef.current = view3D;
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (view3D) {
+      let targetCenter: [number, number] | undefined;
+      if (pending3DCenterRef.current) {
+        targetCenter = pending3DCenterRef.current;
+        pending3DCenterRef.current = null;
+      } else if (project?.grid) {
+        const [minLng, minLat, maxLng, maxLat] = project.grid.bbox;
+        targetCenter = [(minLng + maxLng) / 2, (minLat + maxLat) / 2];
+      }
+      map.easeTo({
+        ...(targetCenter ? { center: targetCenter } : {}),
+        pitch: 58,
+        bearing: -24,
+        zoom: Math.max(map.getZoom(), 14.3),
+        duration: 900,
+      });
+    } else {
+      map.easeTo({
+        pitch: 0,
+        bearing: 0,
+        duration: 700,
+      });
+    }
+  }, [view3D, project?.grid]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -757,7 +847,17 @@ export function MapCanvas({
         ]);
         return;
       }
-      if (!isDrawingRestoration || !project?.grid) return;
+      if (!isDrawingRestoration) {
+        if (project?.grid && !view3D) {
+          const cellIdx = locateCellAtLngLat(e.lngLat.lng, e.lngLat.lat, project.grid);
+          if (cellIdx !== null) {
+            pending3DCenterRef.current = [e.lngLat.lng, e.lngLat.lat];
+            onToggleView3D(true);
+          }
+        }
+        return;
+      }
+      if (!project?.grid) return;
       const cellIdx = locateCellAtLngLat(e.lngLat.lng, e.lngLat.lat, project.grid);
       if (cellIdx === null) {
         setOutsideDrawWarning(true);
@@ -782,6 +882,8 @@ export function MapCanvas({
     isPickingRealTerrain,
     placingStructureType,
     project?.grid,
+    view3D,
+    onToggleView3D,
     onAddDraftPoint,
     onPlaceStructureAtPoint,
     onPickRealTerrainCenter,
@@ -866,14 +968,34 @@ export function MapCanvas({
       <div ref={containerRef} className="h-full w-full" aria-label="Mapa interativo da bacia hidrográfica" />
 
       <div className="absolute left-3 top-3 z-10 flex flex-col gap-2">
-        <button
-          type="button"
-          onClick={() => setLayersOpen((prev) => !prev)}
-          className="inline-flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)]/95 px-3 py-2 text-xs font-semibold text-[var(--text-primary)] shadow-md backdrop-blur-sm transition hover:bg-[var(--bg-muted)]"
-        >
-          <Layers className="h-4 w-4 text-[var(--forest-primary)]" />
-          Camadas
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setLayersOpen((prev) => !prev)}
+            className="inline-flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)]/95 px-3 py-2 text-xs font-semibold text-[var(--text-primary)] shadow-md backdrop-blur-sm transition hover:bg-[var(--bg-muted)]"
+          >
+            <Layers className="h-4 w-4 text-[var(--forest-primary)]" />
+            Camadas
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onToggleView3D(!view3D)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold shadow-md backdrop-blur-sm transition ${
+              view3D
+                ? 'border-sky-500 bg-sky-600 text-white hover:bg-sky-700'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-card)]/95 text-[var(--text-primary)] hover:bg-[var(--bg-muted)]'
+            }`}
+            title={
+              view3D
+                ? 'Voltar para o mapa plano 2D'
+                : 'Abrir visualização 3D real com satélite e relevo SRTM'
+            }
+          >
+            <Box className="h-4 w-4" />
+            {view3D ? 'Sair do 3D' : 'Visão 3D Real'}
+          </button>
+        </div>
 
         {layersOpen && (
           <div className="w-48 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)]/95 p-2.5 shadow-md backdrop-blur-sm">
@@ -967,15 +1089,21 @@ export function MapCanvas({
         </div>
       )}
 
-      {!isPickingRealTerrain && !isDrawingRestoration && project?.isFictionalSample && (
-        <div className="pointer-events-none absolute left-1/2 top-16 z-10 -translate-x-1/2 rounded-full border border-amber-500/40 bg-[var(--bg-card)]/95 px-3 py-1 text-[11px] font-semibold text-amber-800 shadow-sm backdrop-blur-sm dark:text-amber-300">
-          Dados Fictícios • Exemplo Educativo
+      {!isPickingRealTerrain && !isDrawingRestoration && !placingStructureType && view3D && (
+        <div className="pointer-events-none absolute left-1/2 top-16 z-10 -translate-x-1/2 rounded-full border border-sky-400/50 bg-sky-900/90 px-3.5 py-1 text-[11px] font-semibold text-white shadow-md backdrop-blur-sm">
+          Modo 3D Real (Satélite + Relevo SRTM) • Arraste com botão direito para girar
         </div>
       )}
 
-      {!isPickingRealTerrain && !isDrawingRestoration && project && !project.isFictionalSample && (
+      {!isPickingRealTerrain && !isDrawingRestoration && !placingStructureType && !view3D && project?.isFictionalSample && (
+        <div className="pointer-events-none absolute left-1/2 top-16 z-10 -translate-x-1/2 rounded-full border border-amber-500/40 bg-[var(--bg-card)]/95 px-3 py-1 text-[11px] font-semibold text-amber-800 shadow-sm backdrop-blur-sm dark:text-amber-300">
+          Dados Fictícios • Clique na área para abrir 3D
+        </div>
+      )}
+
+      {!isPickingRealTerrain && !isDrawingRestoration && !placingStructureType && !view3D && project && !project.isFictionalSample && (
         <div className="pointer-events-none absolute left-1/2 top-16 z-10 -translate-x-1/2 rounded-full border border-emerald-500/40 bg-[var(--bg-card)]/95 px-3 py-1 text-[11px] font-semibold text-emerald-800 shadow-sm backdrop-blur-sm dark:text-emerald-300">
-          Terreno Real • SRTM + OpenStreetMap (Modelo não calibrado)
+          Terreno Real (Sentinel-2 + SRTM) • Clique na área para abrir 3D Real
         </div>
       )}
 

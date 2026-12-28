@@ -64,6 +64,7 @@ export function App() {
     return localStorage.getItem('nascente-theme') === 'dark';
   });
   const [activeStep, setActiveStep] = useState<WorkflowStep>('area');
+  const [view3D, setView3D] = useState(false);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [layers, setLayers] = useState<LayerVisibility>({
     basemap: true,
@@ -304,48 +305,63 @@ export function App() {
     void fetchWeather();
   }, [fetchWeather]);
 
-  const handleSimulateWithForecast = async (totalMm: number, durationHours: number) => {
+  const handleSimulateWithForecast = async (
+    label: string,
+    totalMm: number,
+    durationHours: number,
+  ) => {
     if (!activeProject) return;
-    const created = await nascenteApi.createRainfallScenario(activeProject.id, {
-      name: `Previsão Real (${totalMm} mm / ${durationHours}h)`,
-      totalMillimeters: totalMm,
-      durationHours,
-      distribution: 'scs_peak',
-    });
-    const updated = await nascenteApi.getProjectDetail(activeProject.id);
-    setActiveProject(updated);
-    setSelectedScenarioId(created.id);
-    const queued = await nascenteApi.enqueueSimulation(activeProject.id, {
-      rainfallScenarioId: created.id,
-      restorationPlanId: null,
-      physicsOptions,
-    });
     stopPolling();
-    setActiveRun({ ...queued, frames: [] });
-    pollingRef.current = window.setInterval(() => {
-      void (async () => {
-        try {
-          const status = await nascenteApi.getSimulationRun(queued.id, false);
-          if (status.status === 'completed') {
+    setIsPlaying(false);
+    setIsSubmittingRun(true);
+    setGlobalError(null);
+    try {
+      const created = await nascenteApi.createRainfallScenario(activeProject.id, {
+        name: label,
+        totalMillimeters: totalMm,
+        durationHours,
+        distribution: 'scs_peak',
+      });
+      const updated = await nascenteApi.getProjectDetail(activeProject.id);
+      setActiveProject(updated);
+      setSelectedScenarioId(created.id);
+      const queued = await nascenteApi.enqueueSimulation(activeProject.id, {
+        rainfallScenarioId: created.id,
+        restorationPlanId: null,
+        physicsOptions,
+      });
+      setActiveRun({ ...queued, frames: [] });
+      setIsSubmittingRun(false);
+      pollingRef.current = window.setInterval(() => {
+        void (async () => {
+          try {
+            const status = await nascenteApi.getSimulationRun(queued.id, false);
+            if (status.status === 'completed') {
+              stopPolling();
+              const full = await nascenteApi.getSimulationRun(queued.id, true);
+              setActiveRun(full);
+              setCompareBaselineRunId(full.id);
+              setPlayhead(0);
+              setIsPlaying(full.frames.length > 1);
+              const refreshed = await nascenteApi.getProjectDetail(activeProject.id);
+              setActiveProject(refreshed);
+            } else if (status.status === 'failed') {
+              stopPolling();
+              setActiveRun(status);
+            } else {
+              setActiveRun(status);
+            }
+          } catch {
             stopPolling();
-            const full = await nascenteApi.getSimulationRun(queued.id, true);
-            setActiveRun(full);
-            setCompareBaselineRunId(full.id);
-            setPlayhead(0);
-            setIsPlaying(full.frames.length > 1);
-            const refreshed = await nascenteApi.getProjectDetail(activeProject.id);
-            setActiveProject(refreshed);
-          } else if (status.status === 'failed') {
-            stopPolling();
-            setActiveRun(status);
-          } else {
-            setActiveRun(status);
           }
-        } catch {
-          stopPolling();
-        }
-      })();
-    }, 450);
+        })();
+      }, 450);
+    } catch (error) {
+      setIsSubmittingRun(false);
+      setGlobalError(
+        error instanceof Error ? error.message : 'Erro ao simular com a chuva selecionada.',
+      );
+    }
   };
 
   useEffect(() => {
@@ -446,6 +462,7 @@ export function App() {
   const handleClearActiveProject = () => {
     stopPolling();
     localStorage.removeItem('nascente-active-project');
+    setView3D(false);
     setIsPlaying(false);
     setIsDrawingRestoration(false);
     setDraftPolygonPoints([]);
@@ -725,7 +742,7 @@ export function App() {
         );
       }
     },
-    [activeProject, selectedScenarioId, completedBaselineRuns, stopPolling],
+    [activeProject, selectedScenarioId, completedBaselineRuns, physicsOptions, stopPolling],
   );
 
   const waitForRunCompletion = useCallback(
@@ -794,7 +811,14 @@ export function App() {
         setIsSubmittingRun(false);
       }
     },
-    [activeProject, selectedScenarioId, completedBaselineRuns, stopPolling, waitForRunCompletion],
+    [
+      activeProject,
+      selectedScenarioId,
+      completedBaselineRuns,
+      physicsOptions,
+      stopPolling,
+      waitForRunCompletion,
+    ],
   );
 
   const handleRunPrimarySimulation = useCallback(() => {
@@ -944,6 +968,7 @@ export function App() {
           realTerrainCenter={realTerrainCenter}
           realTerrainSizeMeters={realTerrainSizeMeters}
           onStartPickingRealTerrain={() => {
+            setView3D(false);
             setIsDrawingRestoration(false);
             setIsPickingRealTerrain(true);
             setLayers((prev) => ({ ...prev, basemap: true }));
@@ -1323,6 +1348,8 @@ export function App() {
           ) : (
             <MapCanvas
               darkMode={darkMode}
+              view3D={view3D}
+              onToggleView3D={setView3D}
               layers={layers}
               onToggleLayer={handleToggleLayer}
               project={isPickingRealTerrain ? null : activeProject}
@@ -1346,6 +1373,7 @@ export function App() {
                 setRealTerrainLabel(`${point[1].toFixed(4)}, ${point[0].toFixed(4)}`);
               }}
               onSearchSelectLocation={({ lng, lat, label }) => {
+                setView3D(false);
                 setIsDrawingRestoration(false);
                 setIsPickingRealTerrain(true);
                 setLayers((prev) => ({ ...prev, basemap: true }));

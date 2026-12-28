@@ -1,5 +1,6 @@
 import type {
   CalibrationRecordDto,
+  DateWeatherReportDto,
   GeocodeResultDto,
   GeoJsonGeometry,
   HealthCheckResponse,
@@ -81,6 +82,15 @@ export const nascenteApi = {
       lng: lng.toFixed(4),
     });
     return request<WeatherForecastResponseDto>(`/projects/weather?${params.toString()}`);
+  },
+
+  getWeatherForDate(lat: number, lng: number, date: string): Promise<DateWeatherReportDto> {
+    const params = new URLSearchParams({
+      lat: lat.toFixed(4),
+      lng: lng.toFixed(4),
+      date,
+    });
+    return request<DateWeatherReportDto>(`/projects/weather/date?${params.toString()}`);
   },
 
   createRealTerrainProject(payload: {

@@ -10,6 +10,7 @@ import {
 } from '@nestjs/common';
 import type {
   CalibrationRecordDto,
+  DateWeatherReportDto,
   GeocodeResultDto,
   GeoJsonGeometry,
   HydraulicStructureDto,
@@ -44,6 +45,21 @@ export class ProjectsController {
     } catch (error) {
       throw new BadRequestException(
         error instanceof Error ? error.message : 'Erro ao consultar previsão meteorológica.',
+      );
+    }
+  }
+
+  @Get('weather/date')
+  async getWeatherForDate(
+    @Query('lat') lat: string,
+    @Query('lng') lng: string,
+    @Query('date') date: string,
+  ): Promise<DateWeatherReportDto> {
+    try {
+      return await this.weatherService.getWeatherForDate(Number(lat), Number(lng), date ?? '');
+    } catch (error) {
+      throw new BadRequestException(
+        error instanceof Error ? error.message : 'Erro ao consultar chuva da data selecionada.',
       );
     }
   }

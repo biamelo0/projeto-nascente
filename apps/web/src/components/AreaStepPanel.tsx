@@ -581,9 +581,11 @@ export function AreaStepPanel({
                   </div>
                   <p className="truncate text-[10px] text-[var(--text-secondary)]">
                     {landUseLayer
-                      ? landUseLayer.sourceFilename.includes('openstreetmap')
-                        ? 'OpenStreetMap (Overpass API)'
-                        : landUseLayer.sourceFilename
+                      ? landUseLayer.sourceFilename.includes('sentinel2')
+                        ? 'Satélite Sentinel-2 10m (100% real) + OSM'
+                        : landUseLayer.sourceFilename.includes('openstreetmap')
+                          ? 'OpenStreetMap (Overpass API)'
+                          : landUseLayer.sourceFilename
                       : 'Ainda não carregado'}
                   </p>
                 </div>

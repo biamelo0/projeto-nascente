@@ -5,6 +5,7 @@ import {
   classifyOsmTagsToLandUse,
   computeRealBbox,
   lngLatToTilePixel,
+  mapSentinel2RgbToLandUse,
 } from '../gis/real-terrain.service.js';
 
 function createMinimalRgbPng(width: number, height: number, pixels: number[]): Uint8Array {
@@ -108,5 +109,15 @@ describe('Real terrain PNG decoder and OSM classification', () => {
     expect(classifyOsmTagsToLandUse({ natural: 'water' })?.code).toBe('water_channel');
     expect(classifyOsmTagsToLandUse({ natural: 'wetland' })?.code).toBe('riparian_restoration');
     expect(classifyOsmTagsToLandUse({ highway: 'primary' })).toBeNull();
+  });
+
+  it('maps Sentinel-2 10m Land Cover RGB palette pixels to hydrological land use classes', () => {
+    expect(mapSentinel2RgbToLandUse(237, 2, 42)).toBe('urban_impervious');
+    expect(mapSentinel2RgbToLandUse(53, 130, 33)).toBe('native_forest');
+    expect(mapSentinel2RgbToLandUse(26, 91, 171)).toBe('water_channel');
+    expect(mapSentinel2RgbToLandUse(255, 219, 92)).toBe('cropland');
+    expect(mapSentinel2RgbToLandUse(239, 207, 168)).toBe('pasture_degraded');
+    expect(mapSentinel2RgbToLandUse(135, 209, 158)).toBe('riparian_restoration');
+    expect(mapSentinel2RgbToLandUse(237, 233, 228)).toBe('exposed_soil');
   });
 });

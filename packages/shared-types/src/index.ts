@@ -455,6 +455,29 @@ export interface HourlyForecastPointDto {
   temperatureC: number;
 }
 
+export type FloodRiskLevel = 'Baixo' | 'Moderado' | 'Alto' | 'Crítico';
+
+export interface DailyRiskForecastDto {
+  date: string;
+  totalPrecipitationMm: number;
+  maxHourlyMm: number;
+  rainyHours: number;
+  probabilityPercent: number;
+  riskLevel: FloodRiskLevel;
+}
+
+export interface DateWeatherReportDto {
+  date: string;
+  isHistorical: boolean;
+  source: string;
+  totalPrecipitationMm: number;
+  maxHourlyMm: number;
+  rainyHours: number;
+  peakHourLabel: string | null;
+  riskLevel: FloodRiskLevel;
+  hourly: Array<{ hourLabel: string; precipitationMm: number }>;
+}
+
 export interface WeatherForecastResponseDto {
   lat: number;
   lng: number;
@@ -471,4 +494,6 @@ export interface WeatherForecastResponseDto {
   radarTileUrlTemplate: string | null;
   radarFrameTimeIso: string | null;
   hourly: HourlyForecastPointDto[];
+  dailyForecast: DailyRiskForecastDto[];
+  highestRiskDays: DailyRiskForecastDto[];
 }

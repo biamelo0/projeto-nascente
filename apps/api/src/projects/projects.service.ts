@@ -350,14 +350,15 @@ export class ProjectsService {
        VALUES (
          $1,
          'land_use',
-         'openstreetmap-landcover.geojson',
+         $2,
          FALSE,
-         CASE WHEN $2::text IS NULL THEN NULL ELSE ST_SetSRID(ST_GeomFromGeoJSON($2), 4326) END,
-         $3::jsonb,
-         $4::jsonb
+         CASE WHEN $3::text IS NULL THEN NULL ELSE ST_SetSRID(ST_GeomFromGeoJSON($3), 4326) END,
+         $4::jsonb,
+         $5::jsonb
        )`,
       [
         projectId,
+        terrain.landUseSourceLabel,
         landUseGeom,
         JSON.stringify(terrain.landUseGeoJson),
         JSON.stringify({ landUseGrid: terrain.landUseGrid }),

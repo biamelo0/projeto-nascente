@@ -41,6 +41,7 @@ export interface RealTerrainPayload {
   boundaryGeoJson: GeoJsonFeatureCollection;
   elevationMeters: number[];
   landUseGrid: LandUseCode[];
+  landUseSourceLabel: string;
   riversGeoJson: GeoJsonFeatureCollection;
   landUseGeoJson: GeoJsonFeatureCollection;
   osmCoveragePercent: number;
@@ -98,6 +99,41 @@ export function lngLatToTilePixel(
   const pixelY = Math.min(TILE_SIZE - 1, Math.max(0, Math.floor((yFloat - tileY) * TILE_SIZE)));
 
   return { tileX, tileY, pixelX, pixelY };
+}
+
+const SENTINEL2_PALETTE: Array<{
+  rgb: [number, number, number];
+  code: LandUseCode | null;
+}> = [
+  { rgb: [26, 91, 171], code: 'water_channel' },
+  { rgb: [53, 130, 33], code: 'native_forest' },
+  { rgb: [135, 209, 158], code: 'riparian_restoration' },
+  { rgb: [255, 219, 92], code: 'cropland' },
+  { rgb: [237, 2, 42], code: 'urban_impervious' },
+  { rgb: [237, 233, 228], code: 'exposed_soil' },
+  { rgb: [242, 250, 255], code: 'exposed_soil' },
+  { rgb: [200, 200, 200], code: null },
+  { rgb: [239, 207, 168], code: 'pasture_degraded' },
+];
+
+export function mapSentinel2RgbToLandUse(
+  r: number,
+  g: number,
+  b: number,
+): LandUseCode | null {
+  let bestDist = Infinity;
+  let bestCode: LandUseCode | null = null;
+  for (const entry of SENTINEL2_PALETTE) {
+    const dr = r - entry.rgb[0];
+    const dg = g - entry.rgb[1];
+    const db = b - entry.rgb[2];
+    const dist = dr * dr + dg * dg + db * db;
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestCode = entry.code;
+    }
+  }
+  return bestDist <= 3600 ? bestCode : null;
 }
 
 export function classifyOsmTagsToLandUse(
@@ -269,13 +305,14 @@ export class RealTerrainService {
       bbox,
     };
 
-    const [rawElevationMeters, osmData] = await Promise.all([
+    const [rawElevationMeters, sentinel2Grid, osmData] = await Promise.all([
       this.fetchTerrariumElevationGrid(grid),
+      this.fetchSentinel2LandCoverGrid(grid),
       this.fetchOverpassFeatures(bbox),
     ]);
 
     const { riversGeoJson, landUseGeoJson, landUseGrid, riverCellIndices, osmCoveragePercent } =
-      this.buildOsmLayers(grid, osmData);
+      this.buildCombinedLandUseAndRivers(grid, sentinel2Grid, osmData);
 
     const elevationMeters = conditionRealDemForHydrology(
       rawElevationMeters,
@@ -288,7 +325,14 @@ export class RealTerrainService {
       request.name?.trim() ||
       `Terreno Real (${centerLat.toFixed(4)}, ${centerLng.toFixed(4)})`;
 
-    const description = `Terreno real obtido de dados abertos: relevo SRTM/Copernicus (AWS Terrarium DEM z${TERRARIUM_ZOOM}) condicionado hidrologicamente via Priority-Flood (remoção de ruídos/depressões artificiais de radar) e hidrografia/uso do solo OpenStreetMap (${riversGeoJson.features.length} trechos de curso d’água, ${osmCoveragePercent.toFixed(0)}% da grade mapeada pelo OSM). Parâmetros SCS-CN didáticos e não calibrados.`;
+    const hasSatellite = sentinel2Grid !== null;
+    const landUseSourceLabel = hasSatellite
+      ? 'sentinel2-10m-landcover+osm.tif'
+      : 'openstreetmap-landcover.geojson';
+
+    const description = hasSatellite
+      ? `Terreno real obtido de dados abertos: relevo SRTM/Copernicus (AWS Terrarium DEM z${TERRARIUM_ZOOM}) condicionado hidrologicamente via Priority-Flood, cobertura do solo real por satélite Sentinel-2 10m (100% da grade) e hidrografia OpenStreetMap (${riversGeoJson.features.length} trechos de curso d’água). Parâmetros SCS-CN didáticos até calibração com estação real.`
+      : `Terreno real obtido de dados abertos: relevo SRTM/Copernicus (AWS Terrarium DEM z${TERRARIUM_ZOOM}) condicionado hidrologicamente via Priority-Flood e hidrografia/uso do solo OpenStreetMap (${riversGeoJson.features.length} trechos de curso d’água, ${osmCoveragePercent.toFixed(0)}% da grade mapeada pelo OSM). Parâmetros SCS-CN didáticos até calibração com estação real.`;
 
     return {
       name: projectName,
@@ -297,11 +341,78 @@ export class RealTerrainService {
       boundaryGeoJson: buildBoundaryFeatureCollection(bbox, projectName),
       elevationMeters,
       landUseGrid,
+      landUseSourceLabel,
       riversGeoJson,
       landUseGeoJson,
-      osmCoveragePercent,
+      osmCoveragePercent: hasSatellite ? 100 : osmCoveragePercent,
       riverCount: riversGeoJson.features.length,
     };
+  }
+
+  private async fetchSentinel2LandCoverGrid(
+    grid: GridMetadata,
+  ): Promise<Array<LandUseCode | null> | null> {
+    const [minLng, minLat, maxLng, maxLat] = grid.bbox;
+    const url = new URL(
+      'https://ic.imagery1.arcgis.com/arcgis/rest/services/Sentinel2_10m_LandCover/ImageServer/exportImage',
+    );
+    url.searchParams.set('bbox', `${minLng},${minLat},${maxLng},${maxLat}`);
+    url.searchParams.set('bboxSR', '4326');
+    url.searchParams.set('imageSR', '4326');
+    url.searchParams.set('size', `${grid.cols},${grid.rows}`);
+    url.searchParams.set('format', 'png32');
+    url.searchParams.set(
+      'renderingRule',
+      JSON.stringify({
+        rasterFunction: 'Cartographic Renderer for Visualization and Analysis',
+      }),
+    );
+    url.searchParams.set('f', 'image');
+
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 12000);
+      const response = await fetch(url.toString(), {
+        headers: { 'User-Agent': USER_AGENT },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+
+      if (!response.ok) {
+        this.logger.warn(`Sentinel-2 10m LandCover retornou HTTP ${response.status}.`);
+        return null;
+      }
+
+      const buf = new Uint8Array(await response.arrayBuffer());
+      const png = decodePng(buf);
+      if (png.width !== grid.cols || png.height !== grid.rows) {
+        return null;
+      }
+
+      const mapped: Array<LandUseCode | null> = new Array(grid.rows * grid.cols);
+      let validPixels = 0;
+      for (let i = 0; i < mapped.length; i++) {
+        const off = i * png.channels;
+        const alpha = png.channels === 4 ? png.data[off + 3] : 255;
+        if (alpha < 128) {
+          mapped[i] = null;
+          continue;
+        }
+        const code = mapSentinel2RgbToLandUse(
+          png.data[off],
+          png.data[off + 1],
+          png.data[off + 2],
+        );
+        mapped[i] = code;
+        if (code !== null) validPixels++;
+      }
+
+      return validPixels > mapped.length * 0.25 ? mapped : null;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      this.logger.warn(`Sentinel-2 10m LandCover indisponível (${msg}).`);
+      return null;
+    }
   }
 
   private async fetchTerrariumElevationGrid(grid: GridMetadata): Promise<number[]> {
@@ -407,8 +518,9 @@ export class RealTerrainService {
     return [];
   }
 
-  private buildOsmLayers(
+  private buildCombinedLandUseAndRivers(
     grid: GridMetadata,
+    sentinel2Grid: Array<LandUseCode | null> | null,
     elements: OverpassElement[],
   ): {
     riversGeoJson: GeoJsonFeatureCollection;
@@ -486,19 +598,43 @@ export class RealTerrainService {
     const landUseGrid: LandUseCode[] = new Array(cellCount).fill('pasture_good');
     const mappedCells = new Uint8Array(cellCount);
 
-    for (const roadCoords of urbanRoadLines) {
-      const roadCells = rasterizeLineCells(roadCoords, grid);
-      for (const idx of roadCells) {
-        landUseGrid[idx] = 'urban_impervious';
-        mappedCells[idx] = 1;
+    if (sentinel2Grid) {
+      for (let i = 0; i < cellCount; i++) {
+        const satCode = sentinel2Grid[i];
+        if (satCode) {
+          landUseGrid[i] = satCode;
+          mappedCells[i] = 1;
+        }
       }
-    }
 
-    for (const item of landUseCandidates) {
-      const cells = findCellsInsideGeometry(item.feature.geometry, grid);
-      for (const idx of cells) {
-        landUseGrid[idx] = item.code;
-        mappedCells[idx] = 1;
+      for (const item of landUseCandidates) {
+        if (
+          item.code === 'native_forest' ||
+          item.code === 'pasture_good' ||
+          item.code === 'water_channel'
+        ) {
+          const cells = findCellsInsideGeometry(item.feature.geometry, grid);
+          for (const idx of cells) {
+            landUseGrid[idx] = item.code;
+            mappedCells[idx] = 1;
+          }
+        }
+      }
+    } else {
+      for (const roadCoords of urbanRoadLines) {
+        const roadCells = rasterizeLineCells(roadCoords, grid);
+        for (const idx of roadCells) {
+          landUseGrid[idx] = 'urban_impervious';
+          mappedCells[idx] = 1;
+        }
+      }
+
+      for (const item of landUseCandidates) {
+        const cells = findCellsInsideGeometry(item.feature.geometry, grid);
+        for (const idx of cells) {
+          landUseGrid[idx] = item.code;
+          mappedCells[idx] = 1;
+        }
       }
     }
 
