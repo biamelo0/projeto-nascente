@@ -1,6 +1,11 @@
 import type {
+  CalibrationRecordDto,
   GeocodeResultDto,
+  GeoJsonGeometry,
   HealthCheckResponse,
+  HydraulicStructureDto,
+  HydraulicStructureParams,
+  HydraulicStructureType,
   LandUseCode,
   ProjectDetailDto,
   ProjectSummaryDto,
@@ -8,8 +13,10 @@ import type {
   RainfallScenarioDto,
   RestorationPlanDto,
   RunComparisonResponseDto,
+  SimulationPhysicsOptions,
   SimulationRunDetailDto,
   SimulationRunDto,
+  WeatherForecastResponseDto,
 } from '@nascente/shared-types';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL ?? '/api';
@@ -66,6 +73,14 @@ export const nascenteApi = {
   geocodeLocation(query: string): Promise<GeocodeResultDto[]> {
     const params = new URLSearchParams({ q: query });
     return request<GeocodeResultDto[]>(`/projects/geocode?${params.toString()}`);
+  },
+
+  getWeatherForecast(lat: number, lng: number): Promise<WeatherForecastResponseDto> {
+    const params = new URLSearchParams({
+      lat: lat.toFixed(4),
+      lng: lng.toFixed(4),
+    });
+    return request<WeatherForecastResponseDto>(`/projects/weather?${params.toString()}`);
   },
 
   createRealTerrainProject(payload: {
@@ -177,12 +192,82 @@ export const nascenteApi = {
       rainfallScenarioId: string;
       restorationPlanId?: string | null;
       baselineRunId?: string | null;
+      physicsOptions?: SimulationPhysicsOptions;
     },
   ): Promise<SimulationRunDto> {
     return request<SimulationRunDto>(`/projects/${projectId}/simulations`, {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+  },
+
+  createHydraulicStructure(
+    projectId: string,
+    payload: {
+      structureType: HydraulicStructureType;
+      name?: string;
+      geoJson: GeoJsonGeometry;
+      params?: HydraulicStructureParams;
+    },
+  ): Promise<HydraulicStructureDto> {
+    return request<HydraulicStructureDto>(`/projects/${projectId}/structures`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  createAutoUrbanStormDrains(
+    projectId: string,
+    capacityM3PerSec = 4.5,
+  ): Promise<HydraulicStructureDto> {
+    return request<HydraulicStructureDto>(`/projects/${projectId}/structures/auto-urban-drains`, {
+      method: 'POST',
+      body: JSON.stringify({ capacityM3PerSec }),
+    });
+  },
+
+  deleteHydraulicStructure(
+    projectId: string,
+    structureId: string,
+  ): Promise<{ deleted: true }> {
+    return request<{ deleted: true }>(`/projects/${projectId}/structures/${structureId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  calibrateProject(
+    projectId: string,
+    payload: {
+      rainfallScenarioId: string;
+      stationName: string;
+      filename?: string;
+      csvContent: string;
+    },
+  ): Promise<CalibrationRecordDto> {
+    return request<CalibrationRecordDto>(`/projects/${projectId}/calibrate`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  clearProjectCalibration(projectId: string): Promise<{ cleared: true }> {
+    return request<{ cleared: true }>(`/projects/${projectId}/calibration`, {
+      method: 'DELETE',
+    });
+  },
+
+  exportHecRasPackage(
+    projectId: string,
+    rainfallScenarioId?: string,
+  ): Promise<{
+    projectFileContent: string;
+    terrainAsciiGridContent: string;
+    unsteadyRainfallContent: string;
+  }> {
+    const query = rainfallScenarioId
+      ? `?rainfallScenarioId=${encodeURIComponent(rainfallScenarioId)}`
+      : '';
+    return request(`/projects/${projectId}/hec-ras-export${query}`);
   },
 
   getSimulationRun(runId: string, includeFrames = true): Promise<SimulationRunDetailDto> {

@@ -49,12 +49,17 @@ nascente/
 
 ---
 
-## Motor de Simulação — Premissas e Limitações
+## Motor de Simulação — Equacionamento, Estruturas e Calibração
 
-O pacote `@nascente/simulation-engine` é isolado pela interface `FloodSimulationEngine`, permitindo substituir o modelo inicial por motores hidráulicos completos como o **HEC-RAS 2D** sem alterar API ou interface.
+O pacote `@nascente/simulation-engine` é isolado pela interface `FloodSimulationEngine` e inclui:
 
-- **Premissas:** infiltração via método **SCS-CN** (AMC II, $I_a = 0{,}2 S$) acoplada a escoamento superficial celular 2D simplificado guiado pela superfície livre ($z + h$) e rugosidade de Manning, com conservação estrita de massa.
-- **Limitações:** não calibrado; não resolve equações completas de Saint-Venant 2D; não representa drenagem subterrânea, galerias, bueiros ou barragens; uso exclusivamente educativo.
+- **Saint-Venant 2D Inercial (Bates / LISFLOOD-FP):** formulação inercial de águas rasas 2D com inércia local, gradiente de superfície livre, atrito semi-implícito de Manning e passo de tempo adaptativo CFL com conservação estrita de massa.
+- **Balanço Hídrico Expandido:** infiltração **SCS-CN**, reservatório subsuperficial com **fluxo de base (baseflow)** na calha dos rios e **evapotranspiração** configurável.
+- **Microdrenagem Urbana e Estruturas Hidráulicas:** bueiros/galerias pluviais com capacidade nominal (`m³/s`), restrições em **pontes** e retenção com vertedouro em **barragens/piscinões**.
+- **Calibração Hidrométrica Real:** importação de séries observadas em CSV (padrão ANA/CEMADEN) com otimização automática de `CN` e Manning e métricas **NSE**, **RMSE** e **PBIAS**.
+- **Adapter HEC-RAS 2D:** exportação de pacote `.prj` / `.asc` / `.u01` e porta plugável para execução externa via `HEC_RAS_BIN`.
+
+> **Responsabilidade técnica:** resultados sobre SRTM (~30 m) não substituem levantamento topobatimétrico LiDAR/drone, calibração local validada nem responsabilidade técnica (ART) de profissional habilitado para defesa civil, seguros ou projetos executivos.
 
 ---
 

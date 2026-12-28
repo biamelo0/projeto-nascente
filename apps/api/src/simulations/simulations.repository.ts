@@ -1,16 +1,24 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import type {
+  CalibrationParamsDto,
   GridMetadata,
+  HydraulicStructureParams,
+  HydraulicStructureType,
   LandUseCode,
   RainfallDistribution,
   SimulationFrameDto,
+  SimulationPhysicsOptions,
   SimulationRunDetailDto,
   SimulationRunDto,
 } from '@nascente/shared-types';
 import type {
+  BridgeFeatureInput,
   CellOverride,
+  DamFeatureInput,
+  HydraulicFeaturesInput,
   SimulationInput,
   SimulationOutput,
+  StormDrainFeatureInput,
 } from '@nascente/simulation-engine';
 import { DatabaseService } from '../database/database.service.js';
 import type { SimulationExecutionStore } from './simulation-store.interface.js';
@@ -39,6 +47,14 @@ interface FrameRow {
   flooded_area_m2: number;
   outflow_m3_s: number;
   depth_cells: Array<{ cellIndex: number; depthMm: number }>;
+}
+
+interface StructureRow {
+  id: string;
+  structure_type: HydraulicStructureType;
+  name: string;
+  params: HydraulicStructureParams;
+  affected_cell_indices: number[];
 }
 
 function toIsoString(value: Date | string): string {
@@ -73,6 +89,7 @@ export class SimulationsRepository implements SimulationExecutionStore {
     restorationPlanId: string | null;
     baselineRunId: string | null;
     engineId: string;
+    physicsOptions?: SimulationPhysicsOptions;
   }): Promise<SimulationRunDto> {
     const rows = await this.db.query<RunRow>(
       `INSERT INTO simulation_runs (
@@ -81,10 +98,11 @@ export class SimulationsRepository implements SimulationExecutionStore {
          restoration_plan_id,
          baseline_run_id,
          engine_id,
+         physics_options,
          status,
          progress_percent
        )
-       VALUES ($1, $2, $3, $4, $5, 'queued', 0)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, 'queued', 0)
        RETURNING id, project_id, rainfall_scenario_id, restoration_plan_id, baseline_run_id, engine_id, status, progress_percent, summary_metrics, mass_balance, error_message, created_at, completed_at`,
       [
         input.projectId,
@@ -92,6 +110,7 @@ export class SimulationsRepository implements SimulationExecutionStore {
         input.restorationPlanId,
         input.baselineRunId,
         input.engineId,
+        JSON.stringify(input.physicsOptions ?? {}),
       ],
     );
     return mapSimulationRunRow(rows[0]);
@@ -145,13 +164,22 @@ export class SimulationsRepository implements SimulationExecutionStore {
     return { ...base, frames };
   }
 
+  async loadSimulationEngineId(runId: string): Promise<string> {
+    const rows = await this.db.query<{ engine_id: string }>(
+      `SELECT engine_id FROM simulation_runs WHERE id = $1`,
+      [runId],
+    );
+    return rows[0]?.engine_id ?? 'saint-venant-2d-v1';
+  }
+
   async loadSimulationInput(runId: string): Promise<SimulationInput> {
     const runRows = await this.db.query<{
       project_id: string;
       rainfall_scenario_id: string;
       restoration_plan_id: string | null;
+      physics_options: SimulationPhysicsOptions | null;
     }>(
-      `SELECT project_id, rainfall_scenario_id, restoration_plan_id
+      `SELECT project_id, rainfall_scenario_id, restoration_plan_id, physics_options
        FROM simulation_runs
        WHERE id = $1`,
       [runId],
@@ -161,11 +189,17 @@ export class SimulationsRepository implements SimulationExecutionStore {
     }
 
     const run = runRows[0];
-    const [projectRows, layerRows, rainRows, restorationRows] = await Promise.all([
-      this.db.query<{ grid_metadata: GridMetadata | null }>(
-        `SELECT grid_metadata FROM projects WHERE id = $1`,
-        [run.project_id],
-      ),
+    const physics = run.physics_options ?? {};
+    const applyStructures = physics.applyHydraulicStructures !== false;
+    const applyCalibration = physics.applyCalibration !== false;
+
+    const [projectRows, layerRows, rainRows, restorationRows, structureRows] = await Promise.all([
+      this.db.query<{
+        grid_metadata: GridMetadata | null;
+        calibration_params: CalibrationParamsDto | null;
+      }>(`SELECT grid_metadata, calibration_params FROM projects WHERE id = $1`, [
+        run.project_id,
+      ]),
       this.db.query<{
         layer_type: string;
         raster_payload: { elevationMeters?: number[]; landUseGrid?: LandUseCode[] } | null;
@@ -196,6 +230,14 @@ export class SimulationsRepository implements SimulationExecutionStore {
              FROM restoration_plans
              WHERE id = $1`,
             [run.restoration_plan_id],
+          )
+        : Promise.resolve([]),
+      applyStructures
+        ? this.db.query<StructureRow>(
+            `SELECT id, structure_type, name, params, affected_cell_indices
+             FROM hydraulic_structures
+             WHERE project_id = $1`,
+            [run.project_id],
           )
         : Promise.resolve([]),
     ]);
@@ -233,6 +275,54 @@ export class SimulationsRepository implements SimulationExecutionStore {
       }));
     }
 
+    let hydraulicFeatures: HydraulicFeaturesInput | undefined;
+    if (structureRows.length > 0) {
+      const stormDrains: StormDrainFeatureInput[] = [];
+      const bridges: BridgeFeatureInput[] = [];
+      const dams: DamFeatureInput[] = [];
+
+      for (const s of structureRows) {
+        const indices = Array.isArray(s.affected_cell_indices) ? s.affected_cell_indices : [];
+        if (indices.length === 0) continue;
+        if (s.structure_type === 'storm_drain') {
+          stormDrains.push({
+            id: s.id,
+            name: s.name,
+            cellIndices: indices,
+            capacityM3PerSec: Number(s.params?.capacityM3PerSec ?? 1.5),
+          });
+        } else if (s.structure_type === 'bridge') {
+          bridges.push({
+            id: s.id,
+            name: s.name,
+            cellIndices: indices,
+            conveyanceFactor: Number(s.params?.conveyanceFactor ?? 0.45),
+          });
+        } else if (s.structure_type === 'dam') {
+          dams.push({
+            id: s.id,
+            name: s.name,
+            cellIndices: indices,
+            crestHeightMeters: Number(s.params?.crestHeightMeters ?? 1.5),
+            spillwayCoeff: Number(s.params?.spillwayCoeff ?? 1.7),
+          });
+        }
+      }
+
+      if (stormDrains.length > 0 || bridges.length > 0 || dams.length > 0) {
+        hydraulicFeatures = { stormDrains, bridges, dams };
+      }
+    }
+
+    const cal = projectRows[0]?.calibration_params;
+    const calibrationFactors =
+      applyCalibration && cal
+        ? {
+            cnMultiplier: Number(cal.cnMultiplier),
+            manningMultiplier: Number(cal.manningMultiplier),
+          }
+        : undefined;
+
     return {
       grid,
       elevationMeters: relief,
@@ -243,6 +333,11 @@ export class SimulationsRepository implements SimulationExecutionStore {
         durationHours: Number(rain.duration_hours),
         distribution: rain.distribution_type,
       },
+      evapotranspirationMmPerDay: Number(physics.evapotranspirationMmPerDay ?? 4.5),
+      enableSubsurfaceFlow: physics.enableSubsurfaceFlow !== false,
+      subsurfaceRecessionPerHour: Number(physics.subsurfaceRecessionPerHour ?? 0.04),
+      hydraulicFeatures,
+      calibrationFactors,
       outputFrameCount: 24,
     };
   }

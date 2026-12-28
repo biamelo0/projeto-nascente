@@ -1,7 +1,10 @@
 import { Module } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 import { SIMULATION_QUEUE_NAME } from '../queue/simulation-queue.constants.js';
-import { SimulationEngineProvider } from './engine.provider.js';
+import {
+  SimulationEngineProvider,
+  SimulationEngineRegistry,
+} from './engine.provider.js';
 import { SimulationProcessor } from './simulation.processor.js';
 import { SIMULATION_EXECUTION_STORE } from './simulation-store.interface.js';
 import { SimulationsController } from './simulations.controller.js';
@@ -16,6 +19,7 @@ import { SimulationsService } from './simulations.service.js';
   ],
   controllers: [SimulationsController],
   providers: [
+    SimulationEngineRegistry,
     SimulationEngineProvider,
     SimulationsRepository,
     {
@@ -25,6 +29,6 @@ import { SimulationsService } from './simulations.service.js';
     SimulationProcessor,
     SimulationsService,
   ],
-  exports: [SimulationsService, SimulationEngineProvider],
+  exports: [SimulationsService, SimulationEngineProvider, SimulationEngineRegistry],
 })
 export class SimulationsModule {}

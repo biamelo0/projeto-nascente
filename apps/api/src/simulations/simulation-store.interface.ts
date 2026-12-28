@@ -4,8 +4,14 @@ export interface SimulationJobPayload {
   runId: string;
 }
 
+export interface LoadedSimulationJob {
+  engineId: string;
+  input: SimulationInput;
+}
+
 export interface SimulationExecutionStore {
   loadSimulationInput(runId: string): Promise<SimulationInput>;
+  loadSimulationEngineId?(runId: string): Promise<string>;
   markRunning(runId: string): Promise<void>;
   updateProgress(runId: string, progressPercent: number): Promise<void>;
   saveCompletedResult(runId: string, output: SimulationOutput): Promise<void>;

@@ -38,7 +38,7 @@ export function MobileBottomSheet({
         {open ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}
       </button>
 
-      <div className="grid grid-cols-4 gap-1 border-y border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
+      <div className="grid grid-cols-5 gap-1 border-y border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
         {steps.map((step) => {
           const Icon = step.icon;
           const active = step.id === activeStep;

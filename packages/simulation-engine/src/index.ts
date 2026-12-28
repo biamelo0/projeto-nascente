@@ -2,5 +2,8 @@ export * from './ports/flood-simulation-engine.port.js';
 export * from './hydro/rainfall.js';
 export * from './hydro/scs-cn.js';
 export * from './engines/scs-cn-grid/scs-cn-grid.engine.js';
+export * from './engines/saint-venant-2d/saint-venant-2d.engine.js';
+export * from './engines/hec-ras-2d/hec-ras-2d.adapter.js';
+export * from './calibration/calibrator.js';
 export * from './fixtures/fictional-watershed.fixture.js';
 export * from './utils/comparison.js';

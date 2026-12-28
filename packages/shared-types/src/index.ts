@@ -13,7 +13,11 @@ export const EDUCATIONAL_DISCLAIMER = {
     'A bacia de exemplo embutida ("Microbacia Ribeirão Claro — Dados Fictícios") é inteiramente sintética e criada apenas para demonstração educativa.',
 } as const;
 
-export type WorkflowStep = 'area' | 'rain' | 'reforestation' | 'comparison';
+export type WorkflowStep = 'area' | 'rain' | 'reforestation' | 'comparison' | 'engineering';
+
+export type HydraulicStructureType = 'storm_drain' | 'bridge' | 'dam';
+
+export type SimulationEngineId = 'saint-venant-2d-v1' | 'scs-cn-grid-v1' | 'hec-ras-2d';
 
 export type LandUseCode =
   | 'native_forest'
@@ -195,6 +199,9 @@ export interface MassBalanceReport {
   infiltratedVolumeM3: number;
   storedOnGridVolumeM3: number;
   outflowVolumeM3: number;
+  evapotranspiredVolumeM3?: number;
+  subsurfaceBaseflowVolumeM3?: number;
+  drainageCapturedVolumeM3?: number;
   balanceErrorM3: number;
   relativeErrorPercent: number;
   isConserved: boolean;
@@ -342,6 +349,77 @@ export interface SimulationRunDetailDto extends SimulationRunDto {
   frames: SimulationFrameDto[];
 }
 
+export interface HydraulicStructureParams {
+  capacityM3PerSec?: number;
+  conveyanceFactor?: number;
+  crestHeightMeters?: number;
+  spillwayCoeff?: number;
+}
+
+export interface HydraulicStructureDto {
+  id: string;
+  projectId: string;
+  structureType: HydraulicStructureType;
+  name: string;
+  geoJson: GeoJsonGeometry;
+  params: HydraulicStructureParams;
+  affectedCellIndices: number[];
+  createdAt: string;
+}
+
+export interface SimulationPhysicsOptions {
+  engineId?: SimulationEngineId;
+  evapotranspirationMmPerDay?: number;
+  enableSubsurfaceFlow?: boolean;
+  subsurfaceRecessionPerHour?: number;
+  applyHydraulicStructures?: boolean;
+  applyCalibration?: boolean;
+}
+
+export interface CalibrationParamsDto {
+  cnMultiplier: number;
+  manningMultiplier: number;
+  stationName: string;
+  nse: number;
+  rmse: number;
+  pbias: number;
+  isCalibrated: boolean;
+  calibratedAt: string;
+}
+
+export interface ObservedHydrographPoint {
+  elapsedMinutes: number;
+  observedOutflowM3PerSec: number;
+}
+
+export interface CalibrationSeriesPoint {
+  elapsedMinutes: number;
+  observedM3PerSec: number;
+  simulatedM3PerSec: number;
+}
+
+export interface CalibrationMetricsDto {
+  nse: number;
+  rmse: number;
+  pbias: number;
+  observationCount: number;
+}
+
+export interface CalibrationRecordDto {
+  id: string;
+  projectId: string;
+  rainfallScenarioId: string;
+  stationName: string;
+  sourceFilename: string;
+  cnMultiplier: number;
+  manningMultiplier: number;
+  metrics: CalibrationMetricsDto;
+  baselineMetrics: CalibrationMetricsDto;
+  isCalibrated: boolean;
+  series: CalibrationSeriesPoint[];
+  createdAt: string;
+}
+
 export interface ProjectDetailDto extends ProjectSummaryDto {
   boundaryGeoJson: GeoJsonFeatureCollection | null;
   layers: WatershedLayerSummaryDto[];
@@ -351,6 +429,9 @@ export interface ProjectDetailDto extends ProjectSummaryDto {
   landUseGeoJson: GeoJsonFeatureCollection | null;
   rainfallScenarios: RainfallScenarioDto[];
   restorationPlans: RestorationPlanDto[];
+  hydraulicStructures: HydraulicStructureDto[];
+  calibrationParams: CalibrationParamsDto | null;
+  latestCalibration: CalibrationRecordDto | null;
   simulationRuns: SimulationRunDto[];
 }
 
@@ -364,4 +445,30 @@ export interface GeocodeResultDto {
   displayName: string;
   lat: number;
   lng: number;
+}
+
+export interface HourlyForecastPointDto {
+  timeIso: string;
+  precipitationMm: number;
+  precipitationProbability: number;
+  cloudCoverPercent: number;
+  temperatureC: number;
+}
+
+export interface WeatherForecastResponseDto {
+  lat: number;
+  lng: number;
+  timezone: string;
+  source: string;
+  fetchedAt: string;
+  currentPrecipitationMm: number;
+  currentCloudCoverPercent: number;
+  currentTemperatureC: number;
+  next24hTotalMm: number;
+  next72hTotalMm: number;
+  peakHourMm: number;
+  peakHourIso: string | null;
+  radarTileUrlTemplate: string | null;
+  radarFrameTimeIso: string | null;
+  hourly: HourlyForecastPointDto[];
 }

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
 import {
+  CloudRain,
   Droplets,
   GripVertical,
   Layers,
@@ -547,6 +548,7 @@ export function ComparisonMapCanvas({
     icon: typeof Mountain;
   }> = [
     { key: 'basemap', label: 'Mapa base (OSM)', icon: MapIcon },
+    { key: 'rainClouds', label: 'Nuvens de Chuva', icon: CloudRain },
     { key: 'relief', label: 'Relevo (MDT)', icon: Mountain },
     { key: 'rivers', label: 'Rios', icon: Waves },
     { key: 'landUse', label: 'Uso do Solo', icon: Trees },

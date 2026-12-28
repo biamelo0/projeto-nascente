@@ -165,9 +165,18 @@ export function ResultsCards({
         </div>
         <div className="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-0.5 text-[10px] text-[var(--text-secondary)]">
           <span>Chuva: {formatNumber(massBalance.rainfallVolumeM3, 0)} m³</span>
-          <span>Infiltração: {formatNumber(massBalance.infiltratedVolumeM3, 0)} m³</span>
+          <span>Solo/Subt.: {formatNumber(massBalance.infiltratedVolumeM3, 0)} m³</span>
           <span>Na grade: {formatNumber(massBalance.storedOnGridVolumeM3, 0)} m³</span>
           <span>Exutório: {formatNumber(massBalance.outflowVolumeM3, 0)} m³</span>
+          {Boolean(massBalance.drainageCapturedVolumeM3) && (
+            <span>Drenagem: {formatNumber(massBalance.drainageCapturedVolumeM3 ?? 0, 0)} m³</span>
+          )}
+          {Boolean(massBalance.evapotranspiredVolumeM3) && (
+            <span>Evapotransp.: {formatNumber(massBalance.evapotranspiredVolumeM3 ?? 0, 0)} m³</span>
+          )}
+          {Boolean(massBalance.subsurfaceBaseflowVolumeM3) && (
+            <span>Baseflow: {formatNumber(massBalance.subsurfaceBaseflowVolumeM3 ?? 0, 0)} m³</span>
+          )}
         </div>
       </div>
 

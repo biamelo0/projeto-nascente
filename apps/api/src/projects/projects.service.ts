@@ -5,10 +5,17 @@ import {
 } from '@nestjs/common';
 import {
   LAND_USE_CATALOG,
+  type CalibrationMetricsDto,
+  type CalibrationParamsDto,
+  type CalibrationRecordDto,
+  type CalibrationSeriesPoint,
   type GeocodeResultDto,
   type GeoJsonFeatureCollection,
   type GeoJsonGeometry,
   type GridMetadata,
+  type HydraulicStructureDto,
+  type HydraulicStructureParams,
+  type HydraulicStructureType,
   type LandUseCode,
   type ProjectDetailDto,
   type ProjectSummaryDto,
@@ -18,10 +25,18 @@ import {
   type SimulationRunDto,
   type WatershedLayerSummaryDto,
 } from '@nascente/shared-types';
-import { createFictionalRibeiraoClaroFixture } from '@nascente/simulation-engine';
+import {
+  SaintVenant2dSimulationEngine,
+  buildHecRasExportBundle,
+  calibrateSimulationParameters,
+  createFictionalRibeiraoClaroFixture,
+  parseObservedHydrographCsv,
+  type HecRasExportBundle,
+} from '@nascente/simulation-engine';
 import { DatabaseService } from '../database/database.service.js';
 import {
   buildGeometryCollectionFromFeatures,
+  cellCenterLngLat,
   findCellsInsideGeometry,
   normalizeToMultiPolygon,
   parseLandUseImport,
@@ -36,9 +51,36 @@ interface ProjectRow {
   description: string;
   is_fictional_sample: boolean;
   grid_metadata: GridMetadata | null;
+  calibration_params: CalibrationParamsDto | null;
   boundary_geojson: string | null;
   created_at: Date | string;
   updated_at: Date | string;
+}
+
+interface StructureRow {
+  id: string;
+  project_id: string;
+  structure_type: HydraulicStructureType;
+  name: string;
+  geojson_payload: GeoJsonGeometry;
+  params: HydraulicStructureParams;
+  affected_cell_indices: number[];
+  created_at: Date | string;
+}
+
+interface CalibrationRow {
+  id: string;
+  project_id: string;
+  rainfall_scenario_id: string;
+  station_name: string;
+  source_filename: string;
+  cn_multiplier: number;
+  manning_multiplier: number;
+  metrics: CalibrationMetricsDto;
+  baseline_metrics: CalibrationMetricsDto;
+  is_calibrated: boolean;
+  series: CalibrationSeriesPoint[];
+  created_at: Date | string;
 }
 
 interface LayerRow {
@@ -154,6 +196,79 @@ function mapRunRow(row: RunRow): SimulationRunDto {
     createdAt: toIsoString(row.created_at),
     completedAt: row.completed_at ? toIsoString(row.completed_at) : null,
   };
+}
+
+function mapStructureRow(row: StructureRow): HydraulicStructureDto {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    structureType: row.structure_type,
+    name: row.name,
+    geoJson: row.geojson_payload,
+    params: row.params ?? {},
+    affectedCellIndices: Array.isArray(row.affected_cell_indices)
+      ? row.affected_cell_indices
+      : [],
+    createdAt: toIsoString(row.created_at),
+  };
+}
+
+function mapCalibrationRow(row: CalibrationRow): CalibrationRecordDto {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    rainfallScenarioId: row.rainfall_scenario_id,
+    stationName: row.station_name,
+    sourceFilename: row.source_filename,
+    cnMultiplier: Number(row.cn_multiplier),
+    manningMultiplier: Number(row.manning_multiplier),
+    metrics: row.metrics,
+    baselineMetrics: row.baseline_metrics,
+    isCalibrated: Boolean(row.is_calibrated),
+    series: Array.isArray(row.series) ? row.series : [],
+    createdAt: toIsoString(row.created_at),
+  };
+}
+
+function resolveStructureCells(geometry: GeoJsonGeometry, grid: GridMetadata): number[] {
+  const [minLng, minLat, maxLng, maxLat] = grid.bbox;
+  const spanLng = Math.max(1e-9, maxLng - minLng);
+  const spanLat = Math.max(1e-9, maxLat - minLat);
+
+  const lngLatToCell = (lng: number, lat: number): number | null => {
+    if (lng < minLng || lng > maxLng || lat < minLat || lat > maxLat) return null;
+    const c = Math.min(grid.cols - 1, Math.max(0, Math.floor(((lng - minLng) / spanLng) * grid.cols)));
+    const r = Math.min(grid.rows - 1, Math.max(0, Math.floor(((maxLat - lat) / spanLat) * grid.rows)));
+    return r * grid.cols + c;
+  };
+
+  if (geometry.type === 'Point') {
+    const [lng, lat] = geometry.coordinates as [number, number];
+    const centerIdx = lngLatToCell(lng, lat);
+    return centerIdx === null ? [] : [centerIdx];
+  }
+
+  if (geometry.type === 'LineString') {
+    const coords = geometry.coordinates as number[][];
+    const indices = new Set<number>();
+    for (let i = 0; i < coords.length - 1; i++) {
+      const [lng1, lat1] = coords[i];
+      const [lng2, lat2] = coords[i + 1];
+      const steps = Math.max(2, Math.ceil(Math.hypot((lng2 - lng1) / spanLng, (lat2 - lat1) / spanLat) * Math.max(grid.rows, grid.cols) * 2));
+      for (let s = 0; s <= steps; s++) {
+        const t = s / steps;
+        const idx = lngLatToCell(lng1 + (lng2 - lng1) * t, lat1 + (lat2 - lat1) * t);
+        if (idx !== null) indices.add(idx);
+      }
+    }
+    return Array.from(indices);
+  }
+
+  if (geometry.type === 'Polygon' || geometry.type === 'MultiPolygon') {
+    return findCellsInsideGeometry(geometry, grid);
+  }
+
+  return [];
 }
 
 @Injectable()
@@ -338,7 +453,7 @@ export class ProjectsService {
   async getProjectDetail(projectId: string): Promise<ProjectDetailDto> {
     const projectRows = await this.db.query<ProjectRow>(
       `SELECT
-         id, name, description, is_fictional_sample, grid_metadata,
+         id, name, description, is_fictional_sample, grid_metadata, calibration_params,
          ST_AsGeoJSON(boundary_geom) AS boundary_geojson,
          created_at, updated_at
        FROM projects
@@ -351,36 +466,52 @@ export class ProjectsService {
     }
 
     const projectRow = projectRows[0];
-    const [layers, rainRows, restorationRows, runRows] = await Promise.all([
-      this.db.query<LayerRow>(
-        `SELECT id, project_id, layer_type, source_filename, is_fictional, geojson_payload, raster_payload, created_at
-         FROM watershed_layers
-         WHERE project_id = $1`,
-        [projectId],
-      ),
-      this.db.query<RainfallRow>(
-        `SELECT id, project_id, name, total_mm, duration_hours, distribution_type, created_at
-         FROM rainfall_scenarios
-         WHERE project_id = $1
-         ORDER BY created_at DESC`,
-        [projectId],
-      ),
-      this.db.query<RestorationRow>(
-        `SELECT id, project_id, name, target_land_use, target_cn, target_manning_n, area_geojson, area_hectares, affected_cell_indices, created_at
-         FROM restoration_plans
-         WHERE project_id = $1
-         ORDER BY created_at DESC`,
-        [projectId],
-      ),
-      this.db.query<RunRow>(
-        `SELECT id, project_id, rainfall_scenario_id, restoration_plan_id, baseline_run_id, engine_id, status, progress_percent, summary_metrics, mass_balance, error_message, created_at, completed_at
-         FROM simulation_runs
-         WHERE project_id = $1
-         ORDER BY created_at DESC
-         LIMIT 20`,
-        [projectId],
-      ),
-    ]);
+    const [layers, rainRows, restorationRows, structureRows, calibrationRows, runRows] =
+      await Promise.all([
+        this.db.query<LayerRow>(
+          `SELECT id, project_id, layer_type, source_filename, is_fictional, geojson_payload, raster_payload, created_at
+           FROM watershed_layers
+           WHERE project_id = $1`,
+          [projectId],
+        ),
+        this.db.query<RainfallRow>(
+          `SELECT id, project_id, name, total_mm, duration_hours, distribution_type, created_at
+           FROM rainfall_scenarios
+           WHERE project_id = $1
+           ORDER BY created_at DESC`,
+          [projectId],
+        ),
+        this.db.query<RestorationRow>(
+          `SELECT id, project_id, name, target_land_use, target_cn, target_manning_n, area_geojson, area_hectares, affected_cell_indices, created_at
+           FROM restoration_plans
+           WHERE project_id = $1
+           ORDER BY created_at DESC`,
+          [projectId],
+        ),
+        this.db.query<StructureRow>(
+          `SELECT id, project_id, structure_type, name, geojson_payload, params, affected_cell_indices, created_at
+           FROM hydraulic_structures
+           WHERE project_id = $1
+           ORDER BY created_at DESC`,
+          [projectId],
+        ),
+        this.db.query<CalibrationRow>(
+          `SELECT id, project_id, rainfall_scenario_id, station_name, source_filename, cn_multiplier, manning_multiplier, metrics, baseline_metrics, is_calibrated, series, created_at
+           FROM calibration_records
+           WHERE project_id = $1
+           ORDER BY created_at DESC
+           LIMIT 1`,
+          [projectId],
+        ),
+        this.db.query<RunRow>(
+          `SELECT id, project_id, rainfall_scenario_id, restoration_plan_id, baseline_run_id, engine_id, status, progress_percent, summary_metrics, mass_balance, error_message, created_at, completed_at
+           FROM simulation_runs
+           WHERE project_id = $1
+           ORDER BY created_at DESC
+           LIMIT 20`,
+          [projectId],
+        ),
+      ]);
 
     const reliefLayer = layers.find((l) => l.layer_type === 'relief');
     const riversLayer = layers.find((l) => l.layer_type === 'rivers');
@@ -421,6 +552,9 @@ export class ProjectsService {
       landUseGeoJson: landUseLayer?.geojson_payload ?? null,
       rainfallScenarios: rainRows.map(mapRainfallRow),
       restorationPlans: restorationRows.map(mapRestorationRow),
+      hydraulicStructures: structureRows.map(mapStructureRow),
+      calibrationParams: projectRow.calibration_params ?? null,
+      latestCalibration: calibrationRows[0] ? mapCalibrationRow(calibrationRows[0]) : null,
       simulationRuns: runRows.map(mapRunRow),
     };
   }
@@ -762,6 +896,280 @@ export class ProjectsService {
       throw new NotFoundException('Plano de reflorestamento não encontrado.');
     }
     return { deleted: true };
+  }
+
+  async createHydraulicStructure(
+    projectId: string,
+    input: {
+      structureType: HydraulicStructureType;
+      name?: string;
+      geoJson: GeoJsonGeometry;
+      params?: HydraulicStructureParams;
+    },
+  ): Promise<HydraulicStructureDto> {
+    const project = await this.assertProjectExists(projectId);
+    if (!project.grid_metadata) {
+      throw new BadRequestException('O projeto precisa ter grade de relevo carregada.');
+    }
+    if (!['storm_drain', 'bridge', 'dam'].includes(input.structureType)) {
+      throw new BadRequestException('Tipo de estrutura hidráulica inválido.');
+    }
+
+    const affectedCells = resolveStructureCells(input.geoJson, project.grid_metadata);
+    if (affectedCells.length === 0) {
+      throw new BadRequestException(
+        'A estrutura hidráulica precisa estar posicionada dentro da área da bacia.',
+      );
+    }
+
+    const defaultNames: Record<HydraulicStructureType, string> = {
+      storm_drain: 'Galeria / Bueiro Urbano',
+      bridge: 'Ponte / Estrangulamento',
+      dam: 'Barragem / Piscinão de Detenção',
+    };
+    const name = input.name?.trim() || defaultNames[input.structureType];
+    const params: HydraulicStructureParams =
+      input.structureType === 'storm_drain'
+        ? { capacityM3PerSec: Math.max(0.1, Number(input.params?.capacityM3PerSec ?? 1.8)) }
+        : input.structureType === 'bridge'
+          ? {
+              conveyanceFactor: Math.min(
+                0.95,
+                Math.max(0.1, Number(input.params?.conveyanceFactor ?? 0.4)),
+              ),
+            }
+          : {
+              crestHeightMeters: Math.max(0.2, Number(input.params?.crestHeightMeters ?? 1.5)),
+              spillwayCoeff: Number(input.params?.spillwayCoeff ?? 1.7),
+            };
+
+    const geoStr = JSON.stringify(input.geoJson);
+    const rows = await this.db.query<StructureRow>(
+      `INSERT INTO hydraulic_structures (
+         project_id, structure_type, name, geom, geojson_payload, params, affected_cell_indices
+       )
+       VALUES (
+         $1, $2, $3, ST_SetSRID(ST_GeomFromGeoJSON($4), 4326), $4::jsonb, $5::jsonb, $6::jsonb
+       )
+       RETURNING id, project_id, structure_type, name, geojson_payload, params, affected_cell_indices, created_at`,
+      [
+        projectId,
+        input.structureType,
+        name,
+        geoStr,
+        JSON.stringify(params),
+        JSON.stringify(affectedCells),
+      ],
+    );
+
+    return mapStructureRow(rows[0]);
+  }
+
+  async createAutoUrbanStormDrains(
+    projectId: string,
+    capacityM3PerSec = 4.5,
+  ): Promise<HydraulicStructureDto> {
+    const detail = await this.getProjectDetail(projectId);
+    if (!detail.grid || !detail.landUseGrid) {
+      throw new BadRequestException('O projeto precisa ter relevo e uso do solo carregados.');
+    }
+
+    const urbanCells: number[] = [];
+    for (let i = 0; i < detail.landUseGrid.length; i++) {
+      if (detail.landUseGrid[i] === 'urban_impervious') {
+        urbanCells.push(i);
+      }
+    }
+
+    if (urbanCells.length === 0) {
+      throw new BadRequestException(
+        'Nenhuma célula urbana impermeável mapeada nesta bacia para gerar rede de bueiros automática.',
+      );
+    }
+
+    const stride = Math.max(1, Math.floor(urbanCells.length / 40));
+    const sampledCells = urbanCells.filter((_, idx) => idx % stride === 0);
+    const sampleCoords = sampledCells.map((idx) => {
+      const r = Math.floor(idx / detail.grid!.cols);
+      const c = idx % detail.grid!.cols;
+      return cellCenterLngLat(r, c, detail.grid!);
+    });
+
+    const multiPoint: GeoJsonGeometry = {
+      type: 'GeometryCollection',
+      geometries: sampleCoords.map((pt) => ({ type: 'Point', coordinates: pt })),
+    };
+
+    const rows = await this.db.query<StructureRow>(
+      `INSERT INTO hydraulic_structures (
+         project_id, structure_type, name, geom, geojson_payload, params, affected_cell_indices
+       )
+       VALUES (
+         $1, 'storm_drain', $2, ST_SetSRID(ST_GeomFromGeoJSON($3), 4326), $3::jsonb, $4::jsonb, $5::jsonb
+       )
+       RETURNING id, project_id, structure_type, name, geojson_payload, params, affected_cell_indices, created_at`,
+      [
+        projectId,
+        `Rede de Microdrenagem Urbana (${urbanCells.length} células)`,
+        JSON.stringify(multiPoint),
+        JSON.stringify({ capacityM3PerSec: Math.max(0.5, Number(capacityM3PerSec)) }),
+        JSON.stringify(urbanCells),
+      ],
+    );
+
+    return mapStructureRow(rows[0]);
+  }
+
+  async deleteHydraulicStructure(
+    projectId: string,
+    structureId: string,
+  ): Promise<{ deleted: true }> {
+    const rows = await this.db.query<{ id: string }>(
+      `DELETE FROM hydraulic_structures WHERE id = $1 AND project_id = $2 RETURNING id`,
+      [structureId, projectId],
+    );
+    if (rows.length === 0) {
+      throw new NotFoundException('Estrutura hidráulica não encontrada.');
+    }
+    return { deleted: true };
+  }
+
+  async calibrateProject(
+    projectId: string,
+    input: {
+      rainfallScenarioId: string;
+      stationName: string;
+      filename?: string;
+      csvContent: string;
+    },
+  ): Promise<CalibrationRecordDto> {
+    const detail = await this.getProjectDetail(projectId);
+    if (!detail.grid || !detail.elevationMeters || !detail.landUseGrid) {
+      throw new BadRequestException('O projeto precisa ter relevo e uso do solo carregados.');
+    }
+
+    const scenario = detail.rainfallScenarios.find((s) => s.id === input.rainfallScenarioId);
+    if (!scenario) {
+      throw new BadRequestException('Cenário de chuva não encontrado para calibração.');
+    }
+
+    let observedSeries;
+    try {
+      observedSeries = parseObservedHydrographCsv(input.csvContent);
+    } catch (error) {
+      throw new BadRequestException(
+        error instanceof Error ? error.message : 'Arquivo CSV de calibração inválido.',
+      );
+    }
+
+    const engine = new SaintVenant2dSimulationEngine();
+    const result = await calibrateSimulationParameters(
+      engine,
+      {
+        grid: detail.grid,
+        elevationMeters: detail.elevationMeters,
+        landUseGrid: detail.landUseGrid,
+        rainfall: {
+          totalMillimeters: scenario.totalMillimeters,
+          durationHours: scenario.durationHours,
+          distribution: scenario.distribution,
+        },
+        evapotranspirationMmPerDay: 4.5,
+        enableSubsurfaceFlow: true,
+        outputFrameCount: 24,
+      },
+      observedSeries,
+    );
+
+    const stationName = input.stationName?.trim() || 'Estação Hidrométrica Observada';
+    const filename = input.filename?.trim() || 'observacoes.csv';
+
+    const rows = await this.db.query<CalibrationRow>(
+      `INSERT INTO calibration_records (
+         project_id,
+         rainfall_scenario_id,
+         station_name,
+         source_filename,
+         cn_multiplier,
+         manning_multiplier,
+         metrics,
+         baseline_metrics,
+         is_calibrated,
+         series
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10::jsonb)
+       RETURNING id, project_id, rainfall_scenario_id, station_name, source_filename, cn_multiplier, manning_multiplier, metrics, baseline_metrics, is_calibrated, series, created_at`,
+      [
+        projectId,
+        scenario.id,
+        stationName,
+        filename,
+        result.cnMultiplier,
+        result.manningMultiplier,
+        JSON.stringify(result.metrics),
+        JSON.stringify(result.baselineMetrics),
+        result.isCalibrated,
+        JSON.stringify(result.series),
+      ],
+    );
+
+    const calParams: CalibrationParamsDto = {
+      cnMultiplier: result.cnMultiplier,
+      manningMultiplier: result.manningMultiplier,
+      stationName,
+      nse: result.metrics.nse,
+      rmse: result.metrics.rmse,
+      pbias: result.metrics.pbias,
+      isCalibrated: result.isCalibrated,
+      calibratedAt: new Date().toISOString(),
+    };
+
+    await this.db.query(
+      `UPDATE projects SET calibration_params = $2::jsonb, updated_at = NOW() WHERE id = $1`,
+      [projectId, JSON.stringify(calParams)],
+    );
+
+    return mapCalibrationRow(rows[0]);
+  }
+
+  async clearProjectCalibration(projectId: string): Promise<{ cleared: true }> {
+    await this.assertProjectExists(projectId);
+    await this.db.query(
+      `UPDATE projects SET calibration_params = NULL, updated_at = NOW() WHERE id = $1`,
+      [projectId],
+    );
+    return { cleared: true };
+  }
+
+  async exportHecRasPackage(
+    projectId: string,
+    rainfallScenarioId?: string,
+  ): Promise<HecRasExportBundle> {
+    const detail = await this.getProjectDetail(projectId);
+    if (!detail.grid || !detail.elevationMeters || !detail.landUseGrid) {
+      throw new BadRequestException('O projeto precisa ter relevo e uso do solo carregados.');
+    }
+
+    const scenario =
+      detail.rainfallScenarios.find((s) => s.id === rainfallScenarioId) ??
+      detail.rainfallScenarios[0];
+    if (!scenario) {
+      throw new BadRequestException('Crie um cenário de chuva antes de exportar para HEC-RAS 2D.');
+    }
+
+    return buildHecRasExportBundle(
+      {
+        grid: detail.grid,
+        elevationMeters: detail.elevationMeters,
+        landUseGrid: detail.landUseGrid,
+        rainfall: {
+          totalMillimeters: scenario.totalMillimeters,
+          durationHours: scenario.durationHours,
+          distribution: scenario.distribution,
+        },
+      },
+      detail.name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32) || 'Nascente2D',
+    );
   }
 
   private async assertProjectExists(projectId: string): Promise<ProjectRow> {

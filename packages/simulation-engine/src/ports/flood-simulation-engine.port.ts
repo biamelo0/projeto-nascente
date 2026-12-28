@@ -20,6 +20,39 @@ export interface CellOverride {
   manningN?: number;
 }
 
+export interface StormDrainFeatureInput {
+  id: string;
+  name: string;
+  cellIndices: number[];
+  capacityM3PerSec: number;
+}
+
+export interface BridgeFeatureInput {
+  id: string;
+  name: string;
+  cellIndices: number[];
+  conveyanceFactor: number;
+}
+
+export interface DamFeatureInput {
+  id: string;
+  name: string;
+  cellIndices: number[];
+  crestHeightMeters: number;
+  spillwayCoeff?: number;
+}
+
+export interface HydraulicFeaturesInput {
+  stormDrains?: StormDrainFeatureInput[];
+  bridges?: BridgeFeatureInput[];
+  dams?: DamFeatureInput[];
+}
+
+export interface CalibrationFactorsInput {
+  cnMultiplier: number;
+  manningMultiplier: number;
+}
+
 export interface SimulationInput {
   grid: GridMetadata;
   elevationMeters: number[];
@@ -29,6 +62,11 @@ export interface SimulationInput {
   drainageTailHours?: number;
   floodDepthThresholdMeters?: number;
   outputFrameCount?: number;
+  evapotranspirationMmPerDay?: number;
+  enableSubsurfaceFlow?: boolean;
+  subsurfaceRecessionPerHour?: number;
+  hydraulicFeatures?: HydraulicFeaturesInput;
+  calibrationFactors?: CalibrationFactorsInput;
 }
 
 export interface CompactDepthEntry {

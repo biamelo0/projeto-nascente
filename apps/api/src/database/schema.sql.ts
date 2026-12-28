@@ -77,4 +77,33 @@ export const POSTGIS_SCHEMA_STATEMENTS: readonly string[] = [
     UNIQUE (run_id, step_index)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_simulation_frames_run_step ON simulation_frames (run_id, step_index ASC)`,
+  `ALTER TABLE projects ADD COLUMN IF NOT EXISTS calibration_params JSONB`,
+  `ALTER TABLE simulation_runs ADD COLUMN IF NOT EXISTS physics_options JSONB`,
+  `CREATE TABLE IF NOT EXISTS hydraulic_structures (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    structure_type TEXT NOT NULL CHECK (structure_type IN ('storm_drain', 'bridge', 'dam')),
+    name TEXT NOT NULL,
+    geom geometry(Geometry, 4326),
+    geojson_payload JSONB NOT NULL,
+    params JSONB NOT NULL DEFAULT '{}'::jsonb,
+    affected_cell_indices JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_hydraulic_structures_project ON hydraulic_structures (project_id)`,
+  `CREATE TABLE IF NOT EXISTS calibration_records (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    rainfall_scenario_id UUID NOT NULL REFERENCES rainfall_scenarios(id) ON DELETE CASCADE,
+    station_name TEXT NOT NULL,
+    source_filename TEXT NOT NULL,
+    cn_multiplier DOUBLE PRECISION NOT NULL,
+    manning_multiplier DOUBLE PRECISION NOT NULL,
+    metrics JSONB NOT NULL,
+    baseline_metrics JSONB NOT NULL,
+    is_calibrated BOOLEAN NOT NULL DEFAULT FALSE,
+    series JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_calibration_records_project ON calibration_records (project_id, created_at DESC)`,
 ];

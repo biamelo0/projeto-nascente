@@ -1,18 +1,52 @@
-import { Body, Controller, Delete, Get, Param, Post, Query } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Post,
+  Query,
+} from '@nestjs/common';
 import type {
+  CalibrationRecordDto,
   GeocodeResultDto,
+  GeoJsonGeometry,
+  HydraulicStructureDto,
+  HydraulicStructureParams,
+  HydraulicStructureType,
   LandUseCode,
   ProjectDetailDto,
   ProjectSummaryDto,
   RainfallDistribution,
   RainfallScenarioDto,
   RestorationPlanDto,
+  WeatherForecastResponseDto,
 } from '@nascente/shared-types';
+import type { HecRasExportBundle } from '@nascente/simulation-engine';
+import { WeatherService } from '../gis/weather.service.js';
 import { ProjectsService } from './projects.service.js';
 
 @Controller('projects')
 export class ProjectsController {
-  constructor(private readonly projectsService: ProjectsService) {}
+  constructor(
+    private readonly projectsService: ProjectsService,
+    private readonly weatherService: WeatherService,
+  ) {}
+
+  @Get('weather')
+  async getWeatherForecast(
+    @Query('lat') lat: string,
+    @Query('lng') lng: string,
+  ): Promise<WeatherForecastResponseDto> {
+    try {
+      return await this.weatherService.getWeatherAndRadar(Number(lat), Number(lng));
+    } catch (error) {
+      throw new BadRequestException(
+        error instanceof Error ? error.message : 'Erro ao consultar previsão meteorológica.',
+      );
+    }
+  }
 
   @Get()
   listProjects(): Promise<ProjectSummaryDto[]> {
@@ -140,5 +174,62 @@ export class ProjectsController {
     @Param('planId') planId: string,
   ): Promise<{ deleted: true }> {
     return this.projectsService.deleteRestorationPlan(projectId, planId);
+  }
+
+  @Post(':projectId/structures')
+  createHydraulicStructure(
+    @Param('projectId') projectId: string,
+    @Body()
+    body: {
+      structureType: HydraulicStructureType;
+      name?: string;
+      geoJson: GeoJsonGeometry;
+      params?: HydraulicStructureParams;
+    },
+  ): Promise<HydraulicStructureDto> {
+    return this.projectsService.createHydraulicStructure(projectId, body);
+  }
+
+  @Post(':projectId/structures/auto-urban-drains')
+  createAutoUrbanStormDrains(
+    @Param('projectId') projectId: string,
+    @Body() body: { capacityM3PerSec?: number },
+  ): Promise<HydraulicStructureDto> {
+    return this.projectsService.createAutoUrbanStormDrains(projectId, body.capacityM3PerSec);
+  }
+
+  @Delete(':projectId/structures/:structureId')
+  deleteHydraulicStructure(
+    @Param('projectId') projectId: string,
+    @Param('structureId') structureId: string,
+  ): Promise<{ deleted: true }> {
+    return this.projectsService.deleteHydraulicStructure(projectId, structureId);
+  }
+
+  @Post(':projectId/calibrate')
+  calibrateProject(
+    @Param('projectId') projectId: string,
+    @Body()
+    body: {
+      rainfallScenarioId: string;
+      stationName: string;
+      filename?: string;
+      csvContent: string;
+    },
+  ): Promise<CalibrationRecordDto> {
+    return this.projectsService.calibrateProject(projectId, body);
+  }
+
+  @Delete(':projectId/calibration')
+  clearProjectCalibration(@Param('projectId') projectId: string): Promise<{ cleared: true }> {
+    return this.projectsService.clearProjectCalibration(projectId);
+  }
+
+  @Get(':projectId/hec-ras-export')
+  exportHecRasPackage(
+    @Param('projectId') projectId: string,
+    @Query('rainfallScenarioId') rainfallScenarioId?: string,
+  ): Promise<HecRasExportBundle> {
+    return this.projectsService.exportHecRasPackage(projectId, rainfallScenarioId);
   }
 }

@@ -4,7 +4,7 @@ import {
   EDUCATIONAL_DISCLAIMER,
   type HealthCheckResponse,
 } from '@nascente/shared-types';
-import { SCS_CN_GRID_ENGINE_METADATA } from '@nascente/simulation-engine';
+import { SAINT_VENANT_2D_ENGINE_METADATA } from '@nascente/simulation-engine';
 import { Redis } from 'ioredis';
 import { DatabaseService } from '../database/database.service.js';
 
@@ -69,7 +69,7 @@ export class HealthService {
         postgres,
         redis,
       },
-      simulationEngine: SCS_CN_GRID_ENGINE_METADATA,
+      simulationEngine: SAINT_VENANT_2D_ENGINE_METADATA,
     };
   }
 }

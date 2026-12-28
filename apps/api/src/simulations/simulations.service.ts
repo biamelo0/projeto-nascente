@@ -1,6 +1,5 @@
 import {
   BadRequestException,
-  Inject,
   Injectable,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -8,16 +7,16 @@ import { InjectQueue } from '@nestjs/bullmq';
 import type { Queue } from 'bullmq';
 import type {
   RunComparisonResponseDto,
+  SimulationPhysicsOptions,
   SimulationRunDetailDto,
   SimulationRunDto,
 } from '@nascente/shared-types';
 import {
   compareSimulationOutputs,
-  type FloodSimulationEngine,
   type SimulationOutput,
 } from '@nascente/simulation-engine';
 import { SIMULATION_QUEUE_NAME } from '../queue/simulation-queue.constants.js';
-import { FLOOD_SIMULATION_ENGINE } from './engine.provider.js';
+import { SimulationEngineRegistry } from './engine.provider.js';
 import type { SimulationJobPayload } from './simulation-store.interface.js';
 import { SimulationsRepository } from './simulations.repository.js';
 
@@ -26,8 +25,7 @@ export class SimulationsService {
   constructor(
     @InjectQueue(SIMULATION_QUEUE_NAME)
     private readonly simulationQueue: Queue<SimulationJobPayload>,
-    @Inject(FLOOD_SIMULATION_ENGINE)
-    private readonly engine: FloodSimulationEngine,
+    private readonly engineRegistry: SimulationEngineRegistry,
     private readonly repository: SimulationsRepository,
   ) {}
 
@@ -37,18 +35,21 @@ export class SimulationsService {
       rainfallScenarioId: string;
       restorationPlanId?: string | null;
       baselineRunId?: string | null;
+      physicsOptions?: SimulationPhysicsOptions;
     },
   ): Promise<SimulationRunDto> {
     if (!input.rainfallScenarioId) {
       throw new BadRequestException('rainfallScenarioId é obrigatório.');
     }
 
+    const engine = this.engineRegistry.resolve(input.physicsOptions?.engineId);
     const queuedRun = await this.repository.createQueuedRun({
       projectId,
       rainfallScenarioId: input.rainfallScenarioId,
       restorationPlanId: input.restorationPlanId ?? null,
       baselineRunId: input.baselineRunId ?? null,
-      engineId: this.engine.metadata.id,
+      engineId: engine.metadata.id,
+      physicsOptions: input.physicsOptions,
     });
 
     try {
@@ -113,14 +114,15 @@ export class SimulationsService {
       throw new BadRequestException('A simulação com reflorestamento ainda não foi concluída.');
     }
 
+    const engineMeta = this.engineRegistry.resolve(baseline.engineId).metadata;
     const baselineOutput: SimulationOutput = {
-      engine: this.engine.metadata,
+      engine: engineMeta,
       summary: baseline.summary,
       massBalance: baseline.massBalance,
       frames: [],
     };
     const restoredOutput: SimulationOutput = {
-      engine: this.engine.metadata,
+      engine: engineMeta,
       summary: restored.summary,
       massBalance: restored.massBalance,
       frames: [],

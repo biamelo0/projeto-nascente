@@ -13,17 +13,21 @@ import {
   Server,
   Sun,
   Trees,
+  Wrench,
 } from 'lucide-react';
 import {
   EDUCATIONAL_DISCLAIMER,
   PROJECT_BRAND,
   type HealthCheckResponse,
+  type HydraulicStructureType,
   type LandUseCode,
   type ProjectDetailDto,
   type ProjectSummaryDto,
   type RainfallDistribution,
   type RunComparisonResponseDto,
+  type SimulationPhysicsOptions,
   type SimulationRunDetailDto,
+  type WeatherForecastResponseDto,
   type WorkflowStep,
 } from '@nascente/shared-types';
 import { nascenteApi } from './services/api';
@@ -35,6 +39,8 @@ import { AreaStepPanel } from './components/AreaStepPanel';
 import { RainStepPanel } from './components/RainStepPanel';
 import { ReforestationStepPanel } from './components/ReforestationStepPanel';
 import { ComparisonStepPanel } from './components/ComparisonStepPanel';
+import { EngineeringStepPanel } from './components/EngineeringStepPanel';
+import { WeatherForecastCard } from './components/WeatherForecastCard';
 import { ResultsCards } from './components/ResultsCards';
 import { TimelineBar } from './components/TimelineBar';
 import { MobileBottomSheet } from './components/MobileBottomSheet';
@@ -49,6 +55,7 @@ const WORKFLOW_STEPS: Array<{
   { id: 'rain', label: 'Chuva', shortDesc: 'Volume e duração', icon: CloudRain },
   { id: 'reforestation', label: 'Reflorestamento', shortDesc: 'Selecionar áreas', icon: Trees },
   { id: 'comparison', label: 'Comparação', shortDesc: 'Antes e depois', icon: Columns2 },
+  { id: 'engineering', label: 'Engenharia', shortDesc: 'Drenagem, obras e calibração', icon: Wrench },
 ];
 
 export function App() {
@@ -60,6 +67,7 @@ export function App() {
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [layers, setLayers] = useState<LayerVisibility>({
     basemap: true,
+    rainClouds: false,
     relief: true,
     rivers: true,
     landUse: true,
@@ -79,6 +87,21 @@ export function App() {
 
   const [isDrawingRestoration, setIsDrawingRestoration] = useState(false);
   const [draftPolygonPoints, setDraftPolygonPoints] = useState<Array<[number, number]>>([]);
+
+  const [physicsOptions, setPhysicsOptions] = useState<SimulationPhysicsOptions>({
+    engineId: 'saint-venant-2d-v1',
+    evapotranspirationMmPerDay: 4.5,
+    enableSubsurfaceFlow: true,
+    applyHydraulicStructures: true,
+    applyCalibration: true,
+  });
+  const [placingStructureType, setPlacingStructureType] =
+    useState<HydraulicStructureType | null>(null);
+  const [structureDraftParams, setStructureDraftParams] = useState({
+    capacityM3PerSec: 1.8,
+    conveyanceFactor: 0.4,
+    crestHeightMeters: 1.5,
+  });
 
   const [isPickingRealTerrain, setIsPickingRealTerrain] = useState(false);
   const [realTerrainCenter, setRealTerrainCenter] = useState<[number, number] | null>([
@@ -111,6 +134,10 @@ export function App() {
   const [animationPhase, setAnimationPhase] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
+
+  const [weather, setWeather] = useState<WeatherForecastResponseDto | null>(null);
+  const [weatherLoading, setWeatherLoading] = useState(false);
+  const [weatherError, setWeatherError] = useState<string | null>(null);
 
   const pollingRef = useRef<number | null>(null);
 
@@ -238,6 +265,88 @@ export function App() {
   useEffect(() => {
     void fetchHealthAndProjects();
   }, [fetchHealthAndProjects]);
+
+  const activeWeatherCoords = useMemo((): { lat: number; lng: number } | null => {
+    if (isPickingRealTerrain && realTerrainCenter) {
+      return { lng: realTerrainCenter[0], lat: realTerrainCenter[1] };
+    }
+    if (activeProject?.grid) {
+      const [minLng, minLat, maxLng, maxLat] = activeProject.grid.bbox;
+      return {
+        lng: (minLng + maxLng) / 2,
+        lat: (minLat + maxLat) / 2,
+      };
+    }
+    if (realTerrainCenter) {
+      return { lng: realTerrainCenter[0], lat: realTerrainCenter[1] };
+    }
+    return null;
+  }, [isPickingRealTerrain, realTerrainCenter, activeProject?.grid]);
+
+  const fetchWeather = useCallback(async () => {
+    if (!activeWeatherCoords) return;
+    setWeatherLoading(true);
+    setWeatherError(null);
+    try {
+      const data = await nascenteApi.getWeatherForecast(
+        activeWeatherCoords.lat,
+        activeWeatherCoords.lng,
+      );
+      setWeather(data);
+    } catch (error) {
+      setWeatherError(error instanceof Error ? error.message : 'Erro ao buscar previsão.');
+    } finally {
+      setWeatherLoading(false);
+    }
+  }, [activeWeatherCoords]);
+
+  useEffect(() => {
+    void fetchWeather();
+  }, [fetchWeather]);
+
+  const handleSimulateWithForecast = async (totalMm: number, durationHours: number) => {
+    if (!activeProject) return;
+    const created = await nascenteApi.createRainfallScenario(activeProject.id, {
+      name: `Previsão Real (${totalMm} mm / ${durationHours}h)`,
+      totalMillimeters: totalMm,
+      durationHours,
+      distribution: 'scs_peak',
+    });
+    const updated = await nascenteApi.getProjectDetail(activeProject.id);
+    setActiveProject(updated);
+    setSelectedScenarioId(created.id);
+    const queued = await nascenteApi.enqueueSimulation(activeProject.id, {
+      rainfallScenarioId: created.id,
+      restorationPlanId: null,
+      physicsOptions,
+    });
+    stopPolling();
+    setActiveRun({ ...queued, frames: [] });
+    pollingRef.current = window.setInterval(() => {
+      void (async () => {
+        try {
+          const status = await nascenteApi.getSimulationRun(queued.id, false);
+          if (status.status === 'completed') {
+            stopPolling();
+            const full = await nascenteApi.getSimulationRun(queued.id, true);
+            setActiveRun(full);
+            setCompareBaselineRunId(full.id);
+            setPlayhead(0);
+            setIsPlaying(full.frames.length > 1);
+            const refreshed = await nascenteApi.getProjectDetail(activeProject.id);
+            setActiveProject(refreshed);
+          } else if (status.status === 'failed') {
+            stopPolling();
+            setActiveRun(status);
+          } else {
+            setActiveRun(status);
+          }
+        } catch {
+          stopPolling();
+        }
+      })();
+    }, 450);
+  };
 
   useEffect(() => {
     if (!compareBaselineRunId && completedBaselineRuns.length > 0) {
@@ -415,6 +524,7 @@ export function App() {
         const queued = await nascenteApi.enqueueSimulation(created.id, {
           rainfallScenarioId: initialScenarioId,
           restorationPlanId: null,
+          physicsOptions,
         });
         setActiveRun({ ...queued, frames: [] });
         setIsSubmittingRun(false);
@@ -563,6 +673,7 @@ export function App() {
           rainfallScenarioId: selectedScenarioId,
           restorationPlanId: options.restorationPlanId ?? null,
           baselineRunId: matchingBaselineId,
+          physicsOptions,
         });
         setActiveRun({ ...queued, frames: [] });
         setIsSubmittingRun(false);
@@ -653,6 +764,7 @@ export function App() {
           const queuedBase = await nascenteApi.enqueueSimulation(activeProject.id, {
             rainfallScenarioId: selectedScenarioId,
             restorationPlanId: null,
+            physicsOptions,
           });
           setActiveRun({ ...queuedBase, frames: [] });
           const baseDone = await waitForRunCompletion(queuedBase.id);
@@ -663,6 +775,7 @@ export function App() {
           rainfallScenarioId: selectedScenarioId,
           restorationPlanId: planId,
           baselineRunId: baseRunId,
+          physicsOptions,
         });
         setActiveRun({ ...queuedRest, frames: [] });
         const restDone = await waitForRunCompletion(queuedRest.id);
@@ -696,6 +809,81 @@ export function App() {
     enqueueAndTrackSimulation,
   ]);
 
+  const handlePlaceStructureAtPoint = useCallback(
+    async (point: [number, number]) => {
+      if (!activeProject || !placingStructureType) return;
+      try {
+        await nascenteApi.createHydraulicStructure(activeProject.id, {
+          structureType: placingStructureType,
+          geoJson: { type: 'Point', coordinates: point },
+          params:
+            placingStructureType === 'storm_drain'
+              ? { capacityM3PerSec: structureDraftParams.capacityM3PerSec }
+              : placingStructureType === 'bridge'
+                ? { conveyanceFactor: structureDraftParams.conveyanceFactor }
+                : { crestHeightMeters: structureDraftParams.crestHeightMeters },
+        });
+        const updated = await nascenteApi.getProjectDetail(activeProject.id);
+        setActiveProject(updated);
+      } catch (error) {
+        setGlobalError(
+          error instanceof Error ? error.message : 'Erro ao posicionar estrutura hidráulica.',
+        );
+      }
+    },
+    [activeProject, placingStructureType, structureDraftParams],
+  );
+
+  const handleCreateAutoUrbanDrains = async (capacityM3PerSec: number) => {
+    if (!activeProject) return;
+    await nascenteApi.createAutoUrbanStormDrains(activeProject.id, capacityM3PerSec);
+    const updated = await nascenteApi.getProjectDetail(activeProject.id);
+    setActiveProject(updated);
+  };
+
+  const handleDeleteStructure = async (structureId: string) => {
+    if (!activeProject) return;
+    await nascenteApi.deleteHydraulicStructure(activeProject.id, structureId);
+    const updated = await nascenteApi.getProjectDetail(activeProject.id);
+    setActiveProject(updated);
+  };
+
+  const handleCalibrateCsv = async (payload: {
+    stationName: string;
+    filename: string;
+    csvContent: string;
+  }) => {
+    if (!activeProject || !selectedScenarioId) return;
+    await nascenteApi.calibrateProject(activeProject.id, {
+      rainfallScenarioId: selectedScenarioId,
+      ...payload,
+    });
+    const updated = await nascenteApi.getProjectDetail(activeProject.id);
+    setActiveProject(updated);
+  };
+
+  const handleClearCalibration = async () => {
+    if (!activeProject) return;
+    await nascenteApi.clearProjectCalibration(activeProject.id);
+    const updated = await nascenteApi.getProjectDetail(activeProject.id);
+    setActiveProject(updated);
+  };
+
+  const handleExportHecRas = async () => {
+    if (!activeProject) return;
+    const bundle = await nascenteApi.exportHecRasPackage(
+      activeProject.id,
+      selectedScenarioId ?? undefined,
+    );
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `nascente-hec-ras-2d-${activeProject.id.slice(0, 8)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const handleAddDraftPoint = useCallback((point: [number, number]) => {
     setDraftPolygonPoints((prev) => [...prev, point]);
   }, []);
@@ -728,6 +916,24 @@ export function App() {
           <p className="font-semibold">Atenção</p>
           <p className="mt-0.5">{globalError}</p>
         </div>
+      )}
+
+      {(activeStep === 'area' || activeStep === 'rain') && (
+        <WeatherForecastCard
+          weather={weather}
+          loading={weatherLoading}
+          error={weatherError}
+          rainCloudsEnabled={layers.rainClouds}
+          canSimulateForecast={Boolean(
+            activeProject?.grid && activeProject.elevationMeters && activeProject.landUseGrid,
+          )}
+          isSimulating={isSimulating}
+          onRefresh={() => void fetchWeather()}
+          onToggleRainClouds={() =>
+            setLayers((prev) => ({ ...prev, rainClouds: !prev.rainClouds }))
+          }
+          onSimulateWithForecast={handleSimulateWithForecast}
+        />
       )}
 
       {activeStep === 'area' && (
@@ -847,6 +1053,30 @@ export function App() {
         />
       )}
 
+      {activeStep === 'engineering' && (
+        <EngineeringStepPanel
+          project={activeProject}
+          selectedScenarioId={selectedScenarioId}
+          physicsOptions={physicsOptions}
+          placingStructureType={placingStructureType}
+          structureDraftParams={structureDraftParams}
+          isSimulating={isSimulating}
+          onChangePhysicsOptions={setPhysicsOptions}
+          onChangeStructureDraftParams={setStructureDraftParams}
+          onStartPlacingStructure={(type) => {
+            setIsDrawingRestoration(false);
+            setIsPickingRealTerrain(false);
+            setPlacingStructureType(type);
+          }}
+          onCreateAutoUrbanDrains={handleCreateAutoUrbanDrains}
+          onDeleteStructure={handleDeleteStructure}
+          onCalibrateCsv={handleCalibrateCsv}
+          onClearCalibration={handleClearCalibration}
+          onExportHecRas={handleExportHecRas}
+          onRunSimulation={() => enqueueAndTrackSimulation({ restorationPlanId: null })}
+        />
+      )}
+
       {activeStep !== 'comparison' && (
         <ResultsCards
           run={activeRun}
@@ -950,7 +1180,9 @@ export function App() {
                 {PROJECT_BRAND.name}
               </h1>
               <span className="hidden rounded-full bg-[var(--bg-muted)] px-2 py-0.5 text-[10px] font-semibold text-[var(--forest-primary)] sm:inline-block">
-                Protótipo Educativo
+                {activeProject?.calibrationParams?.isCalibrated
+                  ? `Calibrado (NSE ${activeProject.calibrationParams.nse.toFixed(2)})`
+                  : 'Saint-Venant 2D'}
               </span>
             </div>
             <p className="hidden text-[11px] text-[var(--text-secondary)] sm:block">
@@ -1038,6 +1270,9 @@ export function App() {
                     if (step.id !== 'area') {
                       setIsPickingRealTerrain(false);
                     }
+                    if (step.id !== 'engineering') {
+                      setPlacingStructureType(null);
+                    }
                     setActiveStep(step.id);
                   }}
                   className={`flex w-full items-start gap-2.5 rounded-xl px-3 py-2.5 text-left transition ${
@@ -1103,6 +1338,9 @@ export function App() {
               realTerrainLabel={realTerrainLabel}
               realTerrainSizeMeters={realTerrainSizeMeters}
               isLoadingRealTerrain={isLoadingRealTerrain}
+              radarTileUrlTemplate={weather?.radarTileUrlTemplate ?? null}
+              placingStructureType={placingStructureType}
+              onPlaceStructureAtPoint={(pt) => void handlePlaceStructureAtPoint(pt)}
               onPickRealTerrainCenter={(point) => {
                 setRealTerrainCenter(point);
                 setRealTerrainLabel(`${point[1].toFixed(4)}, ${point[0].toFixed(4)}`);

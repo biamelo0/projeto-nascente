@@ -1,9 +1,12 @@
-import { Inject, Logger } from '@nestjs/common';
+import { Inject, Logger, Optional } from '@nestjs/common';
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import type { Job } from 'bullmq';
 import type { FloodSimulationEngine } from '@nascente/simulation-engine';
 import { SIMULATION_QUEUE_NAME } from '../queue/simulation-queue.constants.js';
-import { FLOOD_SIMULATION_ENGINE } from './engine.provider.js';
+import {
+  FLOOD_SIMULATION_ENGINE,
+  SimulationEngineRegistry,
+} from './engine.provider.js';
 import {
   SIMULATION_EXECUTION_STORE,
   type SimulationExecutionStore,
@@ -16,23 +19,32 @@ export class SimulationProcessor extends WorkerHost {
 
   constructor(
     @Inject(FLOOD_SIMULATION_ENGINE)
-    private readonly engine: FloodSimulationEngine,
+    private readonly defaultEngine: FloodSimulationEngine,
     @Inject(SIMULATION_EXECUTION_STORE)
     private readonly store: SimulationExecutionStore,
+    @Optional()
+    private readonly registry?: SimulationEngineRegistry,
   ) {
     super();
   }
 
   async process(job: Job<SimulationJobPayload>): Promise<void> {
     const { runId } = job.data;
-    this.logger.log(`Iniciando simulação ${runId} no motor ${this.engine.metadata.id}`);
 
     try {
       await this.store.markRunning(runId);
+      const requestedEngineId = this.store.loadSimulationEngineId
+        ? await this.store.loadSimulationEngineId(runId)
+        : this.defaultEngine.metadata.id;
+      const engine = this.registry
+        ? this.registry.resolve(requestedEngineId)
+        : this.defaultEngine;
+
+      this.logger.log(`Iniciando simulação ${runId} no motor ${engine.metadata.id}`);
       const input = await this.store.loadSimulationInput(runId);
 
       let lastPersistedPercent = 0;
-      const output = await this.engine.run(input, (percent) => {
+      const output = await engine.run(input, (percent) => {
         if (percent - lastPersistedPercent >= 10 || percent === 100) {
           lastPersistedPercent = percent;
           void job.updateProgress(percent);

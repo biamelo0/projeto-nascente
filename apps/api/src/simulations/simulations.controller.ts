@@ -1,6 +1,7 @@
 import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
 import type {
   RunComparisonResponseDto,
+  SimulationPhysicsOptions,
   SimulationRunDetailDto,
   SimulationRunDto,
 } from '@nascente/shared-types';
@@ -18,6 +19,7 @@ export class SimulationsController {
       rainfallScenarioId: string;
       restorationPlanId?: string | null;
       baselineRunId?: string | null;
+      physicsOptions?: SimulationPhysicsOptions;
     },
   ): Promise<SimulationRunDto> {
     return this.simulationsService.enqueueSimulation(projectId, body);

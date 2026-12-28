@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
-import { Layers, Mountain, Waves, Trees, Droplets, Map as MapIcon } from 'lucide-react';
+import { CloudRain, Droplets, Layers, Map as MapIcon, Mountain, Trees, Waves } from 'lucide-react';
 import {
   LAND_USE_CATALOG,
+  type HydraulicStructureType,
   type ProjectDetailDto,
   type SimulationFrameDto,
 } from '@nascente/shared-types';
@@ -20,6 +21,7 @@ import { MapSearchBar } from './MapSearchBar';
 
 export interface LayerVisibility {
   basemap: boolean;
+  rainClouds: boolean;
   relief: boolean;
   rivers: boolean;
   landUse: boolean;
@@ -43,6 +45,9 @@ interface MapCanvasProps {
   realTerrainLabel: string | null;
   realTerrainSizeMeters: number;
   isLoadingRealTerrain: boolean;
+  radarTileUrlTemplate: string | null;
+  placingStructureType: HydraulicStructureType | null;
+  onPlaceStructureAtPoint: (point: [number, number]) => void;
   onPickRealTerrainCenter: (point: [number, number]) => void;
   onSearchSelectLocation: (location: { lng: number; lat: number; label: string }) => void;
   onAnalyzeSelectedTerrain: () => Promise<void>;
@@ -150,6 +155,9 @@ export function MapCanvas({
   realTerrainLabel,
   realTerrainSizeMeters,
   isLoadingRealTerrain,
+  radarTileUrlTemplate,
+  placingStructureType,
+  onPlaceStructureAtPoint,
   onPickRealTerrainCenter,
   onSearchSelectLocation,
   onAnalyzeSelectedTerrain,
@@ -233,6 +241,30 @@ export function MapCanvas({
     return { type: 'FeatureCollection' as const, features };
   }, [draftPolygonPoints]);
 
+  const structuresGeoJson = useMemo(() => {
+    const features: Array<Record<string, unknown>> = [];
+    for (const s of project?.hydraulicStructures ?? []) {
+      if (s.geoJson.type === 'Point') {
+        features.push({
+          type: 'Feature',
+          properties: { structureType: s.structureType, name: s.name },
+          geometry: s.geoJson,
+        });
+      } else if (s.geoJson.type === 'GeometryCollection' && Array.isArray(s.geoJson.geometries)) {
+        for (const g of s.geoJson.geometries) {
+          if (g.type === 'Point') {
+            features.push({
+              type: 'Feature',
+              properties: { structureType: s.structureType, name: s.name },
+              geometry: g,
+            });
+          }
+        }
+      }
+    }
+    return { type: 'FeatureCollection' as const, features };
+  }, [project?.hydraulicStructures]);
+
   const realTerrainPreviewGeoJson = useMemo(
     () =>
       isPickingRealTerrain
@@ -308,6 +340,8 @@ export function MapCanvas({
     if (!map || !styleReadyRef.current || !floodCanvas) return;
 
     const layerIds = [
+      'nascente-radar-clouds',
+      'nascente-structures',
       'nascente-pick-center',
       'nascente-pick-outline',
       'nascente-pick-fill',
@@ -328,6 +362,8 @@ export function MapCanvas({
     }
 
     const sourceIds = [
+      'nascente-radar-clouds',
+      'nascente-structures',
       'nascente-pick',
       'nascente-draft',
       'nascente-restoration',
@@ -374,8 +410,30 @@ export function MapCanvas({
       });
     };
 
+    const addRadarLayer = () => {
+      if (!radarTileUrlTemplate) return;
+      map.addSource('nascente-radar-clouds', {
+        type: 'raster',
+        tiles: [radarTileUrlTemplate],
+        tileSize: 256,
+        maxzoom: 10,
+      });
+      map.addLayer({
+        id: 'nascente-radar-clouds',
+        type: 'raster',
+        source: 'nascente-radar-clouds',
+        layout: { visibility: layers.rainClouds ? 'visible' : 'none' },
+        paint: {
+          'raster-opacity': 0.68,
+          'raster-resampling': 'linear',
+          'raster-fade-duration': 0,
+        },
+      });
+    };
+
     if (!project?.grid) {
       addPickerLayers();
+      addRadarLayer();
       return;
     }
     const coords = bboxToImageCoordinates(project.grid.bbox);
@@ -536,7 +594,34 @@ export function MapCanvas({
       },
     });
 
+    map.addSource('nascente-structures', {
+      type: 'geojson',
+      data: structuresGeoJson as unknown as maplibregl.GeoJSONSourceSpecification['data'],
+    });
+    map.addLayer({
+      id: 'nascente-structures',
+      type: 'circle',
+      source: 'nascente-structures',
+      paint: {
+        'circle-radius': 6,
+        'circle-color': [
+          'match',
+          ['get', 'structureType'],
+          'storm_drain',
+          '#06b6d4',
+          'bridge',
+          '#f59e0b',
+          'dam',
+          '#4f46e5',
+          '#0284c7',
+        ],
+        'circle-stroke-color': '#ffffff',
+        'circle-stroke-width': 2,
+      },
+    });
+
     addPickerLayers();
+    addRadarLayer();
   }, [
     styleRevision,
     project?.id,
@@ -545,6 +630,7 @@ export function MapCanvas({
     project?.riversGeoJson,
     reliefUrl,
     landUseUrl,
+    radarTileUrlTemplate,
     darkMode,
   ]);
 
@@ -606,6 +692,7 @@ export function MapCanvas({
       }
     };
     setVis('osm-tiles', layers.basemap);
+    setVis('nascente-radar-clouds', layers.rainClouds);
     setVis('nascente-relief', layers.relief);
     setVis('nascente-landuse', layers.landUse);
     setVis('nascente-rivers', layers.rivers);
@@ -626,17 +713,45 @@ export function MapCanvas({
 
   useEffect(() => {
     const map = mapRef.current;
+    if (!map || !styleReadyRef.current) return;
+    const structSource = map.getSource('nascente-structures') as
+      | maplibregl.GeoJSONSource
+      | undefined;
+    if (structSource) {
+      structSource.setData(
+        structuresGeoJson as unknown as Parameters<maplibregl.GeoJSONSource['setData']>[0],
+      );
+    }
+  }, [structuresGeoJson, styleRevision]);
+
+  useEffect(() => {
+    const map = mapRef.current;
     if (!map) return;
 
     map.getCanvas().style.cursor =
-      isDrawingRestoration || isPickingRealTerrain ? 'crosshair' : '';
-    if (!isDrawingRestoration) {
+      isDrawingRestoration || isPickingRealTerrain || Boolean(placingStructureType)
+        ? 'crosshair'
+        : '';
+    if (!isDrawingRestoration && !placingStructureType) {
       setOutsideDrawWarning(false);
     }
 
     const handleClick = (e: maplibregl.MapMouseEvent) => {
       if (isPickingRealTerrain) {
         onPickRealTerrainCenter([
+          Number(e.lngLat.lng.toFixed(6)),
+          Number(e.lngLat.lat.toFixed(6)),
+        ]);
+        return;
+      }
+      if (placingStructureType && project?.grid) {
+        const cellIdx = locateCellAtLngLat(e.lngLat.lng, e.lngLat.lat, project.grid);
+        if (cellIdx === null) {
+          setOutsideDrawWarning(true);
+          return;
+        }
+        setOutsideDrawWarning(false);
+        onPlaceStructureAtPoint([
           Number(e.lngLat.lng.toFixed(6)),
           Number(e.lngLat.lat.toFixed(6)),
         ]);
@@ -665,8 +780,10 @@ export function MapCanvas({
   }, [
     isDrawingRestoration,
     isPickingRealTerrain,
+    placingStructureType,
     project?.grid,
     onAddDraftPoint,
+    onPlaceStructureAtPoint,
     onPickRealTerrainCenter,
   ]);
 
@@ -728,6 +845,7 @@ export function MapCanvas({
     accent: string;
   }> = [
     { key: 'basemap', label: 'Mapa base (OSM)', icon: MapIcon, accent: 'text-slate-600 dark:text-slate-300' },
+    { key: 'rainClouds', label: 'Nuvens de Chuva (Radar)', icon: CloudRain, accent: 'text-sky-600 dark:text-sky-300' },
     { key: 'relief', label: 'Relevo (MDT)', icon: Mountain, accent: 'text-amber-700 dark:text-amber-400' },
     { key: 'rivers', label: 'Rios', icon: Waves, accent: 'text-sky-700 dark:text-sky-400' },
     { key: 'landUse', label: 'Uso do Solo', icon: Trees, accent: 'text-emerald-700 dark:text-emerald-400' },
@@ -817,7 +935,25 @@ export function MapCanvas({
         onClearSelection={onCancelPickingRealTerrain}
       />
 
-      {!isPickingRealTerrain && isDrawingRestoration && (
+      {!isPickingRealTerrain && placingStructureType && (
+        <div
+          className={`pointer-events-none absolute left-1/2 top-16 z-20 -translate-x-1/2 rounded-full border px-3.5 py-1.5 text-xs font-semibold text-white shadow-lg ${
+            outsideDrawWarning
+              ? 'border-amber-400 bg-amber-600'
+              : 'border-sky-500/60 bg-sky-700'
+          }`}
+        >
+          {outsideDrawWarning
+            ? 'Clique DENTRO da área da bacia para posicionar a estrutura'
+            : placingStructureType === 'storm_drain'
+              ? 'Clique dentro da bacia para posicionar um Bueiro / Galeria'
+              : placingStructureType === 'bridge'
+                ? 'Clique sobre a calha/rio para posicionar uma Ponte'
+                : 'Clique no vale para posicionar uma Barragem / Piscinão'}
+        </div>
+      )}
+
+      {!isPickingRealTerrain && !placingStructureType && isDrawingRestoration && (
         <div
           className={`pointer-events-none absolute left-1/2 top-16 z-20 -translate-x-1/2 rounded-full border px-3.5 py-1.5 text-xs font-semibold text-white shadow-lg ${
             outsideDrawWarning
