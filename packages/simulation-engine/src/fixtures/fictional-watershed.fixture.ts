@@ -120,6 +120,32 @@ export function createFictionalRibeiraoClaroFixture(): FictionalWatershedFixture
   }
 
   const [minLng, minLat, maxLng, maxLat] = bbox;
+  const dLng = maxLng - minLng;
+  const dLat = maxLat - minLat;
+  const pt = (fx: number, fy: number): [number, number] => [
+    Number((minLng + fx * dLng).toFixed(6)),
+    Number((minLat + fy * dLat).toFixed(6)),
+  ];
+
+  const organicBoundaryRing: number[][] = [
+    pt(0.46, 0.02),
+    pt(0.62, 0.05),
+    pt(0.76, 0.16),
+    pt(0.88, 0.34),
+    pt(0.95, 0.54),
+    pt(0.96, 0.74),
+    pt(0.87, 0.9),
+    pt(0.7, 0.97),
+    pt(0.48, 0.98),
+    pt(0.26, 0.95),
+    pt(0.11, 0.84),
+    pt(0.05, 0.66),
+    pt(0.06, 0.45),
+    pt(0.15, 0.25),
+    pt(0.29, 0.1),
+    pt(0.46, 0.02),
+  ];
+
   const boundaryGeoJson: GeoJsonFeatureCollection = {
     type: 'FeatureCollection',
     features: [
@@ -131,15 +157,7 @@ export function createFictionalRibeiraoClaroFixture(): FictionalWatershedFixture
         },
         geometry: {
           type: 'Polygon',
-          coordinates: [
-            [
-              [minLng, minLat],
-              [maxLng, minLat],
-              [maxLng, maxLat],
-              [minLng, maxLat],
-              [minLng, minLat],
-            ],
-          ],
+          coordinates: [organicBoundaryRing],
         },
       },
     ],

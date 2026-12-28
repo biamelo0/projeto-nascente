@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
-import { Layers, Mountain, Waves, Trees, Droplets } from 'lucide-react';
+import { Layers, Mountain, Waves, Trees, Droplets, Map as MapIcon } from 'lucide-react';
 import {
   LAND_USE_CATALOG,
   type ProjectDetailDto,
@@ -18,6 +18,7 @@ import {
 import { DepthLegend } from './DepthLegend';
 
 export interface LayerVisibility {
+  basemap: boolean;
   relief: boolean;
   rivers: boolean;
   landUse: boolean;
@@ -98,16 +99,17 @@ export function MapCanvas({
   const [styleRevision, setStyleRevision] = useState(0);
   const [layersOpen, setLayersOpen] = useState(true);
   const [inspection, setInspection] = useState<CellInspection | null>(null);
+  const [outsideDrawWarning, setOutsideDrawWarning] = useState(false);
 
   const reliefUrl = useMemo(() => {
     if (!project?.grid || !project.elevationMeters) return null;
-    return renderReliefDataUrl(project.grid, project.elevationMeters);
-  }, [project?.grid, project?.elevationMeters]);
+    return renderReliefDataUrl(project.grid, project.elevationMeters, project.boundaryGeoJson);
+  }, [project?.grid, project?.elevationMeters, project?.boundaryGeoJson]);
 
   const landUseUrl = useMemo(() => {
     if (!project?.grid || !project.landUseGrid) return null;
-    return renderLandUseDataUrl(project.grid, project.landUseGrid);
-  }, [project?.grid, project?.landUseGrid]);
+    return renderLandUseDataUrl(project.grid, project.landUseGrid, project.boundaryGeoJson);
+  }, [project?.grid, project?.landUseGrid, project?.boundaryGeoJson]);
 
   const unpackedFrames = useMemo(() => {
     if (!project?.grid || frames.length === 0) return [];
@@ -472,6 +474,7 @@ export function MapCanvas({
         map.setLayoutProperty(layerId, 'visibility', visible ? 'visible' : 'none');
       }
     };
+    setVis('osm-tiles', layers.basemap);
     setVis('nascente-relief', layers.relief);
     setVis('nascente-landuse', layers.landUse);
     setVis('nascente-rivers', layers.rivers);
@@ -484,9 +487,18 @@ export function MapCanvas({
     if (!map) return;
 
     map.getCanvas().style.cursor = isDrawingRestoration ? 'crosshair' : '';
+    if (!isDrawingRestoration) {
+      setOutsideDrawWarning(false);
+    }
 
     const handleClick = (e: maplibregl.MapMouseEvent) => {
-      if (!isDrawingRestoration) return;
+      if (!isDrawingRestoration || !project?.grid) return;
+      const cellIdx = locateCellAtLngLat(e.lngLat.lng, e.lngLat.lat, project.grid);
+      if (cellIdx === null) {
+        setOutsideDrawWarning(true);
+        return;
+      }
+      setOutsideDrawWarning(false);
       onAddDraftPoint([
         Number(e.lngLat.lng.toFixed(6)),
         Number(e.lngLat.lat.toFixed(6)),
@@ -500,7 +512,7 @@ export function MapCanvas({
         map.getCanvas().style.cursor = '';
       }
     };
-  }, [isDrawingRestoration, onAddDraftPoint]);
+  }, [isDrawingRestoration, project?.grid, onAddDraftPoint]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -559,10 +571,19 @@ export function MapCanvas({
     icon: typeof Mountain;
     accent: string;
   }> = [
+    { key: 'basemap', label: 'Mapa base (OSM)', icon: MapIcon, accent: 'text-slate-600 dark:text-slate-300' },
     { key: 'relief', label: 'Relevo (MDT)', icon: Mountain, accent: 'text-amber-700 dark:text-amber-400' },
     { key: 'rivers', label: 'Rios', icon: Waves, accent: 'text-sky-700 dark:text-sky-400' },
     { key: 'landUse', label: 'Uso do Solo', icon: Trees, accent: 'text-emerald-700 dark:text-emerald-400' },
     { key: 'flood', label: 'Alagamento', icon: Droplets, accent: 'text-blue-700 dark:text-blue-400' },
+  ];
+
+  const landUseLegendItems = [
+    LAND_USE_CATALOG.native_forest,
+    LAND_USE_CATALOG.pasture_good,
+    LAND_USE_CATALOG.pasture_degraded,
+    LAND_USE_CATALOG.exposed_soil,
+    LAND_USE_CATALOG.urban_impervious,
   ];
 
   return (
@@ -604,13 +625,44 @@ export function MapCanvas({
                 </label>
               ))}
             </div>
+            {layers.landUse && (
+              <div className="mt-2 border-t border-[var(--border-subtle)] pt-2">
+                <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                  Cores do Uso do Solo
+                </p>
+                <div className="space-y-1">
+                  {landUseLegendItems.map((spec) => (
+                    <div key={spec.code} className="flex items-center justify-between gap-2 text-[10px]">
+                      <span className="flex items-center gap-1.5 truncate text-[var(--text-primary)]">
+                        <span
+                          className="h-2.5 w-2.5 shrink-0 rounded-xs border border-black/15"
+                          style={{ backgroundColor: spec.color }}
+                        />
+                        {spec.label}
+                      </span>
+                      <span className="font-mono text-[9px] text-[var(--text-secondary)]">
+                        CN {spec.curveNumber}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>
 
       {isDrawingRestoration && (
-        <div className="pointer-events-none absolute left-1/2 top-3 z-20 -translate-x-1/2 rounded-full border border-emerald-600/50 bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white shadow-lg">
-          Clique no mapa para marcar os vértices da área de reflorestamento ({draftPolygonPoints.length} pontos)
+        <div
+          className={`pointer-events-none absolute left-1/2 top-3 z-20 -translate-x-1/2 rounded-full border px-3.5 py-1.5 text-xs font-semibold text-white shadow-lg ${
+            outsideDrawWarning
+              ? 'border-amber-400 bg-amber-600'
+              : 'border-emerald-600/50 bg-emerald-700'
+          }`}
+        >
+          {outsideDrawWarning
+            ? 'Clique DENTRO da área delimitada da bacia para marcar o reflorestamento'
+            : `Clique dentro da bacia para marcar os vértices (${draftPolygonPoints.length} pontos)`}
         </div>
       )}
 

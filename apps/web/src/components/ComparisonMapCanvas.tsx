@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
-import { GripVertical, Layers, Mountain, Waves, Trees, Droplets } from 'lucide-react';
+import { GripVertical, Layers, Mountain, Waves, Trees, Droplets, Map as MapIcon } from 'lucide-react';
 import type {
   GeoJsonGeometry,
   ProjectDetailDto,
@@ -235,13 +235,13 @@ export function ComparisonMapCanvas({
 
   const reliefUrl = useMemo(() => {
     if (!project.grid || !project.elevationMeters) return null;
-    return renderReliefDataUrl(project.grid, project.elevationMeters);
-  }, [project.grid, project.elevationMeters]);
+    return renderReliefDataUrl(project.grid, project.elevationMeters, project.boundaryGeoJson);
+  }, [project.grid, project.elevationMeters, project.boundaryGeoJson]);
 
   const landUseUrl = useMemo(() => {
     if (!project.grid || !project.landUseGrid) return null;
-    return renderLandUseDataUrl(project.grid, project.landUseGrid);
-  }, [project.grid, project.landUseGrid]);
+    return renderLandUseDataUrl(project.grid, project.landUseGrid, project.boundaryGeoJson);
+  }, [project.grid, project.landUseGrid, project.boundaryGeoJson]);
 
   const unpackedBaseline = useMemo(() => {
     if (!project.grid || baselineFrames.length === 0) return [];
@@ -393,6 +393,7 @@ export function ComparisonMapCanvas({
           map.setLayoutProperty(id, 'visibility', vis ? 'visible' : 'none');
         }
       };
+      setVis('osm-tiles', layers.basemap);
       setVis('cmp-relief', layers.relief);
       setVis('cmp-landuse', layers.landUse);
       setVis('cmp-rivers', layers.rivers);
@@ -426,6 +427,7 @@ export function ComparisonMapCanvas({
     label: string;
     icon: typeof Mountain;
   }> = [
+    { key: 'basemap', label: 'Mapa base (OSM)', icon: MapIcon },
     { key: 'relief', label: 'Relevo (MDT)', icon: Mountain },
     { key: 'rivers', label: 'Rios', icon: Waves },
     { key: 'landUse', label: 'Uso do Solo', icon: Trees },

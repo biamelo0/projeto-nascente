@@ -59,6 +59,7 @@ export function App() {
   const [activeStep, setActiveStep] = useState<WorkflowStep>('area');
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [layers, setLayers] = useState<LayerVisibility>({
+    basemap: false,
     relief: true,
     rivers: true,
     landUse: true,
@@ -155,6 +156,7 @@ export function App() {
       try {
         const detail = await nascenteApi.getProjectDetail(projectId);
         setActiveProject(detail);
+        setLayers((prev) => ({ ...prev, basemap: !detail.isFictionalSample }));
         setSelectedScenarioId((prev) =>
           detail.rainfallScenarios.some((s) => s.id === prev)
             ? prev
@@ -304,6 +306,7 @@ export function App() {
     const created = await nascenteApi.createFictionalSampleProject();
     await refreshProjectList();
     setActiveProject(created);
+    setLayers((prev) => ({ ...prev, basemap: false }));
     setSelectedScenarioId(created.rainfallScenarios[0]?.id ?? null);
     setSelectedRestorationPlanId(null);
     setActiveRun(null);

@@ -2,6 +2,7 @@ import {
   DEPTH_LEGEND_BANDS,
   LAND_USE_CATALOG,
   type DepthLegendBand,
+  type GeoJsonFeatureCollection,
   type GridMetadata,
   type LandUseCode,
   type SimulationFrameDto,
@@ -88,17 +89,46 @@ const RELIEF_STOPS: Array<[number, [number, number, number]]> = [
   [1.0, [168, 140, 114]],
 ];
 
+function clipCanvasToBoundary(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  grid: GridMetadata,
+  boundaryGeoJson?: GeoJsonFeatureCollection | null,
+): boolean {
+  const feature = boundaryGeoJson?.features?.[0];
+  if (!feature || feature.geometry.type !== 'Polygon') return false;
+  const rings = feature.geometry.coordinates as number[][][];
+  if (!Array.isArray(rings) || rings.length === 0 || rings[0].length < 3) return false;
+
+  const [minLng, minLat, maxLng, maxLat] = grid.bbox;
+  const spanLng = Math.max(1e-9, maxLng - minLng);
+  const spanLat = Math.max(1e-9, maxLat - minLat);
+
+  ctx.beginPath();
+  rings[0].forEach(([lng, lat], idx) => {
+    const x = ((lng - minLng) / spanLng) * width;
+    const y = ((maxLat - lat) / spanLat) * height;
+    if (idx === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  });
+  ctx.closePath();
+  ctx.clip();
+  return true;
+}
+
 export function renderReliefDataUrl(
   grid: GridMetadata,
   elevationMeters: number[],
+  boundaryGeoJson?: GeoJsonFeatureCollection | null,
 ): string {
   const width = 360;
   const height = 360;
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return '';
+  const rawCanvas = document.createElement('canvas');
+  rawCanvas.width = width;
+  rawCanvas.height = height;
+  const rawCtx = rawCanvas.getContext('2d');
+  if (!rawCtx) return '';
 
   let minElev = Infinity;
   let maxElev = -Infinity;
@@ -122,7 +152,7 @@ export function renderReliefDataUrl(
     }
   }
 
-  const imageData = ctx.createImageData(width, height);
+  const imageData = rawCtx.createImageData(width, height);
   const data = imageData.data;
 
   for (let y = 0; y < height; y++) {
@@ -154,17 +184,29 @@ export function renderReliefDataUrl(
       data[px] = Math.min(255, Math.round(baseR * shade));
       data[px + 1] = Math.min(255, Math.round(baseG * shade));
       data[px + 2] = Math.min(255, Math.round(baseB * shade));
-      data[px + 3] = 228;
+      data[px + 3] = 232;
     }
   }
 
-  ctx.putImageData(imageData, 0, 0);
-  return canvas.toDataURL('image/png');
+  rawCtx.putImageData(imageData, 0, 0);
+
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = width;
+  outCanvas.height = height;
+  const outCtx = outCanvas.getContext('2d');
+  if (!outCtx) return rawCanvas.toDataURL('image/png');
+
+  outCtx.save();
+  clipCanvasToBoundary(outCtx, width, height, grid, boundaryGeoJson);
+  outCtx.drawImage(rawCanvas, 0, 0);
+  outCtx.restore();
+  return outCanvas.toDataURL('image/png');
 }
 
 export function renderLandUseDataUrl(
   grid: GridMetadata,
   landUseGrid: LandUseCode[],
+  boundaryGeoJson?: GeoJsonFeatureCollection | null,
 ): string {
   const srcCanvas = document.createElement('canvas');
   srcCanvas.width = grid.cols;
@@ -182,7 +224,7 @@ export function renderLandUseDataUrl(
     data[px] = r;
     data[px + 1] = g;
     data[px + 2] = b;
-    data[px + 3] = 165;
+    data[px + 3] = 175;
   }
   srcCtx.putImageData(imageData, 0, 0);
 
@@ -192,9 +234,12 @@ export function renderLandUseDataUrl(
   const outCtx = outCanvas.getContext('2d');
   if (!outCtx) return srcCanvas.toDataURL('image/png');
 
+  outCtx.save();
+  clipCanvasToBoundary(outCtx, outCanvas.width, outCanvas.height, grid, boundaryGeoJson);
   outCtx.imageSmoothingEnabled = true;
   outCtx.imageSmoothingQuality = 'high';
   outCtx.drawImage(srcCanvas, 0, 0, outCanvas.width, outCanvas.height);
+  outCtx.restore();
   return outCanvas.toDataURL('image/png');
 }
 
