@@ -406,6 +406,71 @@ export function drawInterpolatedFloodCanvas(
   ctx.putImageData(imageData, 0, 0);
 }
 
+export function drawDepthDifferenceCanvas(
+  canvas: HTMLCanvasElement,
+  grid: GridMetadata,
+  baseA: Float32Array | null,
+  baseB: Float32Array | null,
+  restA: Float32Array | null,
+  restB: Float32Array | null,
+  blendT: number,
+): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  const width = canvas.width;
+  const height = canvas.height;
+  ctx.clearRect(0, 0, width, height);
+
+  if (!baseA || !restA) return;
+
+  const cellCount = grid.rows * grid.cols;
+  const diffGrid = new Float32Array(cellCount);
+  const t = Math.max(0, Math.min(1, blendT));
+
+  let maxAbsDiff = 0;
+  for (let i = 0; i < cellCount; i++) {
+    const bVal = baseA[i] + ((baseB ? baseB[i] : baseA[i]) - baseA[i]) * t;
+    const rVal = restA[i] + ((restB ? restB[i] : restA[i]) - restA[i]) * t;
+    const reduction = bVal - rVal;
+    diffGrid[i] = reduction;
+    const absD = Math.abs(reduction);
+    if (absD > maxAbsDiff) maxAbsDiff = absD;
+  }
+
+  if (maxAbsDiff < 0.005) return;
+
+  const imageData = ctx.createImageData(width, height);
+  const data = imageData.data;
+
+  for (let y = 0; y < height; y++) {
+    const fy = y / (height - 1);
+    const rowOffset = y * width;
+    for (let x = 0; x < width; x++) {
+      const fx = x / (width - 1);
+      const reduction = sampleBilinear(diffGrid, grid.rows, grid.cols, fx, fy);
+      if (Math.abs(reduction) < 0.008) continue;
+
+      const intensity = Math.min(1, Math.abs(reduction) / 0.25);
+      const px = (rowOffset + x) * 4;
+
+      if (reduction > 0) {
+        data[px] = Math.round(52 - intensity * 30);
+        data[px + 1] = Math.round(211 - intensity * 48);
+        data[px + 2] = Math.round(153 - intensity * 55);
+        data[px + 3] = Math.round(95 + intensity * 135);
+      } else {
+        data[px] = 245;
+        data[px + 1] = 158;
+        data[px + 2] = 11;
+        data[px + 3] = Math.round(70 + intensity * 110);
+      }
+    }
+  }
+
+  ctx.putImageData(imageData, 0, 0);
+}
+
 export function locateCellAtLngLat(
   lng: number,
   lat: number,

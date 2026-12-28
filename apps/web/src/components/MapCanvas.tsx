@@ -52,7 +52,7 @@ interface CellInspection {
   severityLabel: string | null;
 }
 
-function buildBasemapStyle(darkMode: boolean): maplibregl.StyleSpecification {
+function buildBasemapStyle(darkMode: boolean, showBasemap: boolean): maplibregl.StyleSpecification {
   return {
     version: 8,
     sources: {
@@ -75,6 +75,7 @@ function buildBasemapStyle(darkMode: boolean): maplibregl.StyleSpecification {
         id: 'osm-tiles',
         type: 'raster',
         source: 'osm',
+        layout: { visibility: showBasemap ? 'visible' : 'none' },
         paint: {
           'raster-opacity': darkMode ? 0.35 : 0.62,
           'raster-saturation': darkMode ? -0.6 : -0.35,
@@ -147,6 +148,7 @@ export function MapCanvas({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const floodCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
+  const prevDarkModeRef = useRef(darkMode);
   const [styleRevision, setStyleRevision] = useState(0);
   const [layersOpen, setLayersOpen] = useState(true);
   const [inspection, setInspection] = useState<CellInspection | null>(null);
@@ -242,7 +244,7 @@ export function MapCanvas({
 
     const map = new maplibregl.Map({
       container: containerRef.current,
-      style: buildBasemapStyle(darkMode),
+      style: buildBasemapStyle(darkMode, layers.basemap),
       center: [-46.646, -23.5565],
       zoom: 13.5,
       attributionControl: { compact: true },
@@ -256,6 +258,7 @@ export function MapCanvas({
     });
 
     mapRef.current = map;
+    prevDarkModeRef.current = darkMode;
 
     return () => {
       map.remove();
@@ -264,9 +267,11 @@ export function MapCanvas({
   }, []);
 
   useEffect(() => {
+    if (prevDarkModeRef.current === darkMode) return;
+    prevDarkModeRef.current = darkMode;
     const map = mapRef.current;
     if (!map) return;
-    map.setStyle(buildBasemapStyle(darkMode));
+    map.setStyle(buildBasemapStyle(darkMode, layers.basemap));
   }, [darkMode]);
 
   useEffect(() => {

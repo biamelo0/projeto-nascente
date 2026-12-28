@@ -1,6 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
-import { GripVertical, Layers, Mountain, Waves, Trees, Droplets, Map as MapIcon } from 'lucide-react';
+import {
+  Droplets,
+  GripVertical,
+  Layers,
+  Map as MapIcon,
+  Mountain,
+  Sparkles,
+  Trees,
+  Waves,
+} from 'lucide-react';
 import type {
   GeoJsonGeometry,
   ProjectDetailDto,
@@ -8,6 +17,7 @@ import type {
 } from '@nascente/shared-types';
 import {
   bboxToImageCoordinates,
+  drawDepthDifferenceCanvas,
   drawInterpolatedFloodCanvas,
   renderLandUseDataUrl,
   renderReliefDataUrl,
@@ -28,7 +38,7 @@ interface ComparisonMapCanvasProps {
   restorationGeometry: GeoJsonGeometry | null;
 }
 
-function buildBasemapStyle(darkMode: boolean): maplibregl.StyleSpecification {
+function buildBasemapStyle(darkMode: boolean, showBasemap: boolean): maplibregl.StyleSpecification {
   return {
     version: 8,
     sources: {
@@ -49,6 +59,7 @@ function buildBasemapStyle(darkMode: boolean): maplibregl.StyleSpecification {
         id: 'osm-tiles',
         type: 'raster',
         source: 'osm',
+        layout: { visibility: showBasemap ? 'visible' : 'none' },
         paint: {
           'raster-opacity': darkMode ? 0.35 : 0.62,
           'raster-saturation': darkMode ? -0.6 : -0.35,
@@ -59,12 +70,21 @@ function buildBasemapStyle(darkMode: boolean): maplibregl.StyleSpecification {
   };
 }
 
+function createOffscreenCanvas(size = 280): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  return canvas;
+}
+
 function applyProjectLayers(
   map: maplibregl.Map,
   project: ProjectDetailDto,
   reliefUrl: string | null,
   landUseUrl: string | null,
   floodCanvas: HTMLCanvasElement,
+  diffCanvas: HTMLCanvasElement | null,
+  showDiffOverlay: boolean,
   layers: LayerVisibility,
   darkMode: boolean,
   restorationGeometry: GeoJsonGeometry | null,
@@ -72,6 +92,7 @@ function applyProjectLayers(
   if (!map.isStyleLoaded() || !project.grid) return;
 
   const layerIds = [
+    'cmp-diff',
     'cmp-flood',
     'cmp-restoration-outline',
     'cmp-restoration',
@@ -86,6 +107,7 @@ function applyProjectLayers(
   }
 
   const sourceIds = [
+    'cmp-diff',
     'cmp-flood',
     'cmp-restoration',
     'cmp-rivers',
@@ -95,6 +117,10 @@ function applyProjectLayers(
   ];
   for (const id of sourceIds) {
     if (map.getSource(id)) map.removeSource(id);
+  }
+
+  if (map.getLayer('osm-tiles')) {
+    map.setLayoutProperty('osm-tiles', 'visibility', layers.basemap ? 'visible' : 'none');
   }
 
   const coords = bboxToImageCoordinates(project.grid.bbox);
@@ -179,7 +205,7 @@ function applyProjectLayers(
       id: 'cmp-restoration',
       type: 'fill',
       source: 'cmp-restoration',
-      paint: { 'fill-color': '#16a34a', 'fill-opacity': 0.3 },
+      paint: { 'fill-color': '#16a34a', 'fill-opacity': 0.28 },
     });
     map.addLayer({
       id: 'cmp-restoration-outline',
@@ -206,6 +232,44 @@ function applyProjectLayers(
       'raster-fade-duration': 0,
     },
   });
+
+  if (diffCanvas) {
+    map.addSource('cmp-diff', {
+      type: 'canvas',
+      canvas: diffCanvas,
+      coordinates: coords,
+      animate: true,
+    });
+    map.addLayer({
+      id: 'cmp-diff',
+      type: 'raster',
+      source: 'cmp-diff',
+      layout: { visibility: showDiffOverlay ? 'visible' : 'none' },
+      paint: {
+        'raster-opacity': 0.9,
+        'raster-resampling': 'linear',
+        'raster-fade-duration': 0,
+      },
+    });
+  }
+}
+
+function interpolateFrameMetric(
+  frames: SimulationFrameDto[],
+  playhead: number,
+): { maxDepth: number; floodedHa: number } {
+  if (frames.length === 0) return { maxDepth: 0, floodedHa: 0 };
+  const maxIdx = frames.length - 1;
+  const clamped = Math.max(0, Math.min(maxIdx, playhead));
+  const idxA = Math.floor(clamped);
+  const idxB = Math.min(maxIdx, idxA + 1);
+  const frac = clamped - idxA;
+  const fA = frames[idxA];
+  const fB = frames[idxB];
+  return {
+    maxDepth: fA.maxDepthMeters + (fB.maxDepthMeters - fA.maxDepthMeters) * frac,
+    floodedHa: (fA.floodedAreaM2 + (fB.floodedAreaM2 - fA.floodedAreaM2) * frac) / 10000,
+  };
 }
 
 export function ComparisonMapCanvas({
@@ -222,16 +286,20 @@ export function ComparisonMapCanvas({
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const leftContainerRef = useRef<HTMLDivElement | null>(null);
   const rightContainerRef = useRef<HTMLDivElement | null>(null);
-  const leftFloodCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const rightFloodCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const leftFloodCanvasRef = useRef<HTMLCanvasElement>(createOffscreenCanvas(280));
+  const rightFloodCanvasRef = useRef<HTMLCanvasElement>(createOffscreenCanvas(280));
+  const diffCanvasRef = useRef<HTMLCanvasElement>(createOffscreenCanvas(280));
   const leftMapRef = useRef<maplibregl.Map | null>(null);
   const rightMapRef = useRef<maplibregl.Map | null>(null);
+  const prevDarkModeRef = useRef(darkMode);
   const syncingRef = useRef(false);
 
   const [splitPercent, setSplitPercent] = useState(50);
   const [dragging, setDragging] = useState(false);
-  const [styleRevision, setStyleRevision] = useState(0);
+  const [leftStyleRev, setLeftStyleRev] = useState(0);
+  const [rightStyleRev, setRightStyleRev] = useState(0);
   const [layersOpen, setLayersOpen] = useState(false);
+  const [showDiffOverlay, setShowDiffOverlay] = useState(false);
 
   const reliefUrl = useMemo(() => {
     if (!project.grid || !project.elevationMeters) return null;
@@ -267,7 +335,7 @@ export function ComparisonMapCanvas({
 
     const leftMap = new maplibregl.Map({
       container: leftContainerRef.current,
-      style: buildBasemapStyle(darkMode),
+      style: buildBasemapStyle(darkMode, layers.basemap),
       center: initialCenter,
       zoom: 13.8,
       attributionControl: false,
@@ -275,7 +343,7 @@ export function ComparisonMapCanvas({
 
     const rightMap = new maplibregl.Map({
       container: rightContainerRef.current,
-      style: buildBasemapStyle(darkMode),
+      style: buildBasemapStyle(darkMode, layers.basemap),
       center: initialCenter,
       zoom: 13.8,
       attributionControl: { compact: true },
@@ -296,9 +364,8 @@ export function ComparisonMapCanvas({
     leftMap.on('move', () => syncMaps(leftMap, rightMap));
     rightMap.on('move', () => syncMaps(rightMap, leftMap));
 
-    const bumpStyle = () => setStyleRevision((r) => r + 1);
-    leftMap.on('style.load', bumpStyle);
-    rightMap.on('style.load', bumpStyle);
+    leftMap.on('style.load', () => setLeftStyleRev((r) => r + 1));
+    rightMap.on('style.load', () => setRightStyleRev((r) => r + 1));
 
     if (project.grid) {
       const bounds: [[number, number], [number, number]] = [
@@ -311,6 +378,7 @@ export function ComparisonMapCanvas({
 
     leftMapRef.current = leftMap;
     rightMapRef.current = rightMap;
+    prevDarkModeRef.current = darkMode;
 
     return () => {
       leftMap.remove();
@@ -321,72 +389,99 @@ export function ComparisonMapCanvas({
   }, [project.id]);
 
   useEffect(() => {
-    leftMapRef.current?.setStyle(buildBasemapStyle(darkMode));
-    rightMapRef.current?.setStyle(buildBasemapStyle(darkMode));
+    if (prevDarkModeRef.current === darkMode) return;
+    prevDarkModeRef.current = darkMode;
+    leftMapRef.current?.setStyle(buildBasemapStyle(darkMode, layers.basemap));
+    rightMapRef.current?.setStyle(buildBasemapStyle(darkMode, layers.basemap));
   }, [darkMode]);
 
   useEffect(() => {
-    if (leftMapRef.current && leftFloodCanvasRef.current) {
-      applyProjectLayers(
-        leftMapRef.current,
-        project,
-        reliefUrl,
-        landUseUrl,
-        leftFloodCanvasRef.current,
-        layers,
-        darkMode,
-        null,
-      );
-    }
-    if (rightMapRef.current && rightFloodCanvasRef.current) {
-      applyProjectLayers(
-        rightMapRef.current,
-        project,
-        reliefUrl,
-        landUseUrl,
-        rightFloodCanvasRef.current,
-        layers,
-        darkMode,
-        restorationGeometry,
-      );
-    }
-  }, [styleRevision, project, reliefUrl, landUseUrl, darkMode, restorationGeometry]);
+    if (!leftMapRef.current || leftStyleRev === 0) return;
+    applyProjectLayers(
+      leftMapRef.current,
+      project,
+      reliefUrl,
+      landUseUrl,
+      leftFloodCanvasRef.current,
+      null,
+      false,
+      layers,
+      darkMode,
+      null,
+    );
+  }, [leftStyleRev, project, reliefUrl, landUseUrl, darkMode]);
+
+  useEffect(() => {
+    if (!rightMapRef.current || rightStyleRev === 0) return;
+    applyProjectLayers(
+      rightMapRef.current,
+      project,
+      reliefUrl,
+      landUseUrl,
+      rightFloodCanvasRef.current,
+      diffCanvasRef.current,
+      showDiffOverlay,
+      layers,
+      darkMode,
+      restorationGeometry,
+    );
+  }, [rightStyleRev, project, reliefUrl, landUseUrl, darkMode, restorationGeometry]);
 
   useEffect(() => {
     if (!project.grid) return;
 
-    const renderToCanvas = (
-      canvas: HTMLCanvasElement | null,
-      unpacked: Float32Array[],
-    ) => {
-      if (!canvas) return;
-      if (unpacked.length === 0) {
-        drawInterpolatedFloodCanvas(canvas, project.grid!, null, null, 0, 0);
-        return;
-      }
+    const getSlice = (unpacked: Float32Array[]) => {
+      if (unpacked.length === 0) return { a: null, b: null, frac: 0 };
       const maxIdx = unpacked.length - 1;
       const clamped = Math.max(0, Math.min(maxIdx, playhead));
       const idxA = Math.floor(clamped);
       const idxB = Math.min(maxIdx, idxA + 1);
-      const frac = clamped - idxA;
-      drawInterpolatedFloodCanvas(
-        canvas,
-        project.grid!,
-        unpacked[idxA],
-        unpacked[idxB],
-        frac,
-        animationPhase,
-      );
+      return { a: unpacked[idxA], b: unpacked[idxB], frac: clamped - idxA };
     };
 
-    renderToCanvas(leftFloodCanvasRef.current, unpackedBaseline);
-    renderToCanvas(rightFloodCanvasRef.current, unpackedRestored);
+    const baseSlice = getSlice(unpackedBaseline);
+    const restSlice = getSlice(unpackedRestored);
+
+    drawInterpolatedFloodCanvas(
+      leftFloodCanvasRef.current,
+      project.grid,
+      baseSlice.a,
+      baseSlice.b,
+      baseSlice.frac,
+      animationPhase,
+    );
+    drawInterpolatedFloodCanvas(
+      rightFloodCanvasRef.current,
+      project.grid,
+      restSlice.a,
+      restSlice.b,
+      restSlice.frac,
+      animationPhase,
+    );
+    drawDepthDifferenceCanvas(
+      diffCanvasRef.current,
+      project.grid,
+      baseSlice.a,
+      baseSlice.b,
+      restSlice.a,
+      restSlice.b,
+      baseSlice.frac,
+    );
+
     leftMapRef.current?.triggerRepaint();
     rightMapRef.current?.triggerRepaint();
-  }, [project.grid, unpackedBaseline, unpackedRestored, playhead, animationPhase, styleRevision]);
+  }, [
+    project.grid,
+    unpackedBaseline,
+    unpackedRestored,
+    playhead,
+    animationPhase,
+    leftStyleRev,
+    rightStyleRev,
+  ]);
 
   useEffect(() => {
-    const updateVisibility = (map: maplibregl.Map | null) => {
+    const updateVisibility = (map: maplibregl.Map | null, isRight: boolean) => {
       if (!map || !map.isStyleLoaded()) return;
       const setVis = (id: string, vis: boolean) => {
         if (map.getLayer(id)) {
@@ -399,19 +494,24 @@ export function ComparisonMapCanvas({
       setVis('cmp-rivers', layers.rivers);
       setVis('cmp-rivers-glow', layers.rivers);
       setVis('cmp-flood', layers.flood);
+      if (isRight) {
+        setVis('cmp-diff', showDiffOverlay);
+      }
     };
-    updateVisibility(leftMapRef.current);
-    updateVisibility(rightMapRef.current);
-  }, [layers, styleRevision]);
+    updateVisibility(leftMapRef.current, false);
+    updateVisibility(rightMapRef.current, true);
+  }, [layers, showDiffOverlay, leftStyleRev, rightStyleRev]);
+
+  const updateSplitFromClientX = (clientX: number) => {
+    if (!wrapperRef.current) return;
+    const rect = wrapperRef.current.getBoundingClientRect();
+    const pct = ((clientX - rect.left) / Math.max(1, rect.width)) * 100;
+    setSplitPercent(Math.max(4, Math.min(96, pct)));
+  };
 
   useEffect(() => {
     if (!dragging) return;
-    const handlePointerMove = (e: PointerEvent) => {
-      if (!wrapperRef.current) return;
-      const rect = wrapperRef.current.getBoundingClientRect();
-      const pct = ((e.clientX - rect.left) / rect.width) * 100;
-      setSplitPercent(Math.max(5, Math.min(95, pct)));
-    };
+    const handlePointerMove = (e: PointerEvent) => updateSplitFromClientX(e.clientX);
     const handlePointerUp = () => setDragging(false);
 
     window.addEventListener('pointermove', handlePointerMove);
@@ -421,6 +521,9 @@ export function ComparisonMapCanvas({
       window.removeEventListener('pointerup', handlePointerUp);
     };
   }, [dragging]);
+
+  const baseLive = interpolateFrameMetric(baselineFrames, playhead);
+  const restLive = interpolateFrameMetric(restoredFrames, playhead);
 
   const layerItems: Array<{
     key: keyof LayerVisibility;
@@ -439,9 +542,6 @@ export function ComparisonMapCanvas({
       ref={wrapperRef}
       className="relative h-full w-full select-none overflow-hidden bg-[var(--bg-muted)]"
     >
-      <canvas ref={leftFloodCanvasRef} width={280} height={280} className="hidden" />
-      <canvas ref={rightFloodCanvasRef} width={280} height={280} className="hidden" />
-
       <div ref={leftContainerRef} className="absolute inset-0 h-full w-full" />
 
       <div
@@ -451,33 +551,41 @@ export function ComparisonMapCanvas({
       />
 
       <div
-        className="pointer-events-none absolute bottom-0 top-0 z-20 w-0.5 bg-white shadow-[0_0_12px_rgba(0,0,0,0.45)]"
+        role="slider"
+        tabIndex={0}
+        aria-label="Divisor de comparação antes e depois"
+        aria-valuemin={4}
+        aria-valuemax={96}
+        aria-valuenow={Math.round(splitPercent)}
+        onPointerDown={(e) => {
+          e.preventDefault();
+          setDragging(true);
+          updateSplitFromClientX(e.clientX);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowLeft') setSplitPercent((p) => Math.max(4, p - 4));
+          if (e.key === 'ArrowRight') setSplitPercent((p) => Math.min(96, p + 4));
+        }}
+        className="absolute bottom-0 top-0 z-20 -ml-3.5 flex w-7 cursor-ew-resize touch-none items-center justify-center focus:outline-none"
         style={{ left: `${splitPercent}%` }}
       >
-        <button
-          type="button"
-          role="slider"
-          aria-label="Divisor de comparação antes e depois"
-          aria-valuemin={5}
-          aria-valuemax={95}
-          aria-valuenow={Math.round(splitPercent)}
-          onPointerDown={() => setDragging(true)}
-          onKeyDown={(e) => {
-            if (e.key === 'ArrowLeft') setSplitPercent((p) => Math.max(5, p - 4));
-            if (e.key === 'ArrowRight') setSplitPercent((p) => Math.min(95, p + 4));
-          }}
-          className="pointer-events-auto absolute left-1/2 top-1/2 flex h-11 w-8 -translate-x-1/2 -translate-y-1/2 cursor-ew-resize items-center justify-center rounded-full border-2 border-white bg-[var(--forest-primary)] text-white shadow-lg transition hover:scale-105"
-        >
+        <div className="h-full w-0.5 bg-white shadow-[0_0_12px_rgba(0,0,0,0.55)]" />
+        <div className="absolute flex h-11 w-8 items-center justify-center rounded-full border-2 border-white bg-[var(--forest-primary)] text-white shadow-lg transition hover:scale-105">
           <GripVertical className="h-4 w-4" />
-        </button>
+        </div>
       </div>
 
       <div className="pointer-events-none absolute left-3 top-3 z-20 flex flex-col gap-2">
-        <span className="inline-flex w-fit items-center rounded-full border border-slate-900/15 bg-[var(--bg-card)]/95 px-3 py-1 text-[11px] font-bold text-[var(--text-primary)] shadow-md backdrop-blur-sm">
-          ANTES • Cenário Base
-        </span>
+        <div className="inline-flex w-fit flex-col rounded-xl border border-slate-900/15 bg-[var(--bg-card)]/95 px-3 py-1.5 shadow-md backdrop-blur-sm">
+          <span className="text-[11px] font-bold text-[var(--text-primary)]">
+            ANTES • Cenário Base
+          </span>
+          <span className="font-mono text-[10px] text-[var(--text-secondary)]">
+            Pico: {baseLive.maxDepth.toFixed(2)} m • {baseLive.floodedHa.toFixed(2)} ha
+          </span>
+        </div>
 
-        <div className="pointer-events-auto">
+        <div className="pointer-events-auto flex flex-wrap gap-1.5">
           <button
             type="button"
             onClick={() => setLayersOpen((prev) => !prev)}
@@ -487,34 +595,57 @@ export function ComparisonMapCanvas({
             Camadas
           </button>
 
-          {layersOpen && (
-            <div className="mt-1.5 w-44 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)]/95 p-2 shadow-md backdrop-blur-sm">
-              {layerItems.map(({ key, label, icon: Icon }) => (
-                <label
-                  key={key}
-                  className="flex cursor-pointer items-center justify-between rounded px-2 py-1 text-xs hover:bg-[var(--bg-muted)]"
-                >
-                  <span className="flex items-center gap-1.5">
-                    <Icon className="h-3.5 w-3.5 text-[var(--water-primary)]" />
-                    {label}
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={layers[key]}
-                    onChange={() => onToggleLayer(key)}
-                    className="accent-[#1b5e3c]"
-                  />
-                </label>
-              ))}
-            </div>
-          )}
+          <button
+            type="button"
+            onClick={() => setShowDiffOverlay((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold shadow-md backdrop-blur-sm transition ${
+              showDiffOverlay
+                ? 'border-emerald-500 bg-emerald-600 text-white'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-card)]/95 text-[var(--text-primary)]'
+            }`}
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            Destacar redução
+          </button>
         </div>
+
+        {layersOpen && (
+          <div className="pointer-events-auto w-48 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)]/95 p-2 shadow-md backdrop-blur-sm">
+            {layerItems.map(({ key, label, icon: Icon }) => (
+              <label
+                key={key}
+                className="flex cursor-pointer items-center justify-between rounded px-2 py-1 text-xs hover:bg-[var(--bg-muted)]"
+              >
+                <span className="flex items-center gap-1.5">
+                  <Icon className="h-3.5 w-3.5 text-[var(--water-primary)]" />
+                  {label}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={layers[key]}
+                  onChange={() => onToggleLayer(key)}
+                  className="accent-[#1b5e3c]"
+                />
+              </label>
+            ))}
+          </div>
+        )}
       </div>
 
-      <div className="pointer-events-none absolute right-3 top-3 z-20">
-        <span className="inline-flex items-center rounded-full border border-emerald-600/35 bg-emerald-700/95 px-3 py-1 text-[11px] font-bold text-white shadow-md backdrop-blur-sm">
-          DEPOIS • Com Reflorestamento
-        </span>
+      <div className="pointer-events-none absolute right-3 top-3 z-20 flex flex-col items-end gap-1.5">
+        <div className="inline-flex flex-col items-end rounded-xl border border-emerald-600/35 bg-emerald-700/95 px-3 py-1.5 text-white shadow-md backdrop-blur-sm">
+          <span className="text-[11px] font-bold">DEPOIS • Com Reflorestamento</span>
+          <span className="font-mono text-[10px] text-emerald-100">
+            Pico: {restLive.maxDepth.toFixed(2)} m • {restLive.floodedHa.toFixed(2)} ha
+          </span>
+        </div>
+
+        {showDiffOverlay && (
+          <div className="rounded-lg border border-emerald-500/40 bg-[var(--bg-card)]/95 px-2.5 py-1 text-[10px] text-[var(--text-primary)] shadow-sm">
+            <span className="font-semibold text-emerald-600 dark:text-emerald-400">Verde</span> =
+            redução da lâmina d’água
+          </div>
+        )}
       </div>
 
       <div className="pointer-events-auto absolute bottom-20 left-3 z-20 lg:bottom-4">

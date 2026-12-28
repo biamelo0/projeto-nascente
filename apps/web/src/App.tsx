@@ -232,6 +232,18 @@ export function App() {
   }, [fetchHealthAndProjects]);
 
   useEffect(() => {
+    if (!compareBaselineRunId && completedBaselineRuns.length > 0) {
+      setCompareBaselineRunId(completedBaselineRuns[0].id);
+    }
+  }, [compareBaselineRunId, completedBaselineRuns]);
+
+  useEffect(() => {
+    if (!compareRestoredRunId && completedRestoredRuns.length > 0) {
+      setCompareRestoredRunId(completedRestoredRuns[0].id);
+    }
+  }, [compareRestoredRunId, completedRestoredRuns]);
+
+  useEffect(() => {
     if (activeStep !== 'comparison') return;
     if (!compareBaselineRunId || !compareRestoredRunId) {
       setComparisonData(null);
@@ -509,15 +521,84 @@ export function App() {
     [activeProject, selectedScenarioId, completedBaselineRuns, stopPolling],
   );
 
+  const waitForRunCompletion = useCallback(
+    async (runId: string): Promise<SimulationRunDetailDto> => {
+      for (let attempt = 0; attempt < 180; attempt++) {
+        const status = await nascenteApi.getSimulationRun(runId, false);
+        setActiveRun(status);
+        if (status.status === 'completed') {
+          return nascenteApi.getSimulationRun(runId, true);
+        }
+        if (status.status === 'failed') {
+          throw new Error(status.errorMessage ?? 'Falha na execução da simulação.');
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, 400));
+      }
+      throw new Error('Tempo limite excedido aguardando a simulação.');
+    },
+    [],
+  );
+
+  const runBaselineAndRestoredComparison = useCallback(
+    async (planId: string) => {
+      if (!activeProject || !selectedScenarioId) return;
+      stopPolling();
+      setIsPlaying(false);
+      setIsSubmittingRun(true);
+      setGlobalError(null);
+
+      try {
+        let baseRunId =
+          completedBaselineRuns.find((r) => r.rainfallScenarioId === selectedScenarioId)?.id ??
+          completedBaselineRuns[0]?.id ??
+          null;
+
+        if (!baseRunId) {
+          const queuedBase = await nascenteApi.enqueueSimulation(activeProject.id, {
+            rainfallScenarioId: selectedScenarioId,
+            restorationPlanId: null,
+          });
+          setActiveRun({ ...queuedBase, frames: [] });
+          const baseDone = await waitForRunCompletion(queuedBase.id);
+          baseRunId = baseDone.id;
+        }
+
+        const queuedRest = await nascenteApi.enqueueSimulation(activeProject.id, {
+          rainfallScenarioId: selectedScenarioId,
+          restorationPlanId: planId,
+          baselineRunId: baseRunId,
+        });
+        setActiveRun({ ...queuedRest, frames: [] });
+        const restDone = await waitForRunCompletion(queuedRest.id);
+
+        const refreshed = await nascenteApi.getProjectDetail(activeProject.id);
+        setActiveProject(refreshed);
+        setActiveRun(restDone);
+        setCompareBaselineRunId(baseRunId);
+        setCompareRestoredRunId(restDone.id);
+        setActiveStep('comparison');
+      } catch (error) {
+        setGlobalError(
+          error instanceof Error ? error.message : 'Erro ao executar comparação antes/depois.',
+        );
+      } finally {
+        setIsSubmittingRun(false);
+      }
+    },
+    [activeProject, selectedScenarioId, completedBaselineRuns, stopPolling, waitForRunCompletion],
+  );
+
   const handleRunPrimarySimulation = useCallback(() => {
     if (activeStep === 'reforestation' && selectedRestorationPlanId) {
-      return enqueueAndTrackSimulation({
-        restorationPlanId: selectedRestorationPlanId,
-        openComparisonOnComplete: true,
-      });
+      return runBaselineAndRestoredComparison(selectedRestorationPlanId);
     }
     return enqueueAndTrackSimulation({ restorationPlanId: null });
-  }, [activeStep, selectedRestorationPlanId, enqueueAndTrackSimulation]);
+  }, [
+    activeStep,
+    selectedRestorationPlanId,
+    runBaselineAndRestoredComparison,
+    enqueueAndTrackSimulation,
+  ]);
 
   const handleAddDraftPoint = useCallback((point: [number, number]) => {
     setDraftPolygonPoints((prev) => [...prev, point]);
@@ -634,12 +715,7 @@ export function App() {
           onSelectPlan={setSelectedRestorationPlanId}
           onCreatePlan={handleCreateRestorationPlan}
           onDeletePlan={handleDeleteRestorationPlan}
-          onSimulateWithPlan={(planId) =>
-            enqueueAndTrackSimulation({
-              restorationPlanId: planId,
-              openComparisonOnComplete: true,
-            })
-          }
+          onSimulateWithPlan={(planId) => runBaselineAndRestoredComparison(planId)}
         />
       )}
 
@@ -652,8 +728,17 @@ export function App() {
           selectedRestoredRunId={compareRestoredRunId}
           comparisonData={comparisonData}
           loadingComparison={loadingComparison}
+          canRunAutoComparison={Boolean(
+            canSimulate && (selectedRestorationPlanId ?? activeProject?.restorationPlans[0]?.id),
+          )}
+          isSimulating={isSimulating}
           onSelectBaselineRun={setCompareBaselineRunId}
           onSelectRestoredRun={setCompareRestoredRunId}
+          onRunAutoComparison={() => {
+            const planId =
+              selectedRestorationPlanId ?? activeProject?.restorationPlans[0]?.id ?? '';
+            return runBaselineAndRestoredComparison(planId);
+          }}
           onGoToRain={() => setActiveStep('rain')}
           onGoToReforestation={() => setActiveStep('reforestation')}
         />

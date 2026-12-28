@@ -3,6 +3,8 @@ import {
   AlertCircle,
   ArrowRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Compass,
   FileUp,
   FlaskConical,
@@ -97,6 +99,7 @@ export function AreaStepPanel({
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
   const [showNewForm, setShowNewForm] = useState(false);
+  const [showManualImport, setShowManualImport] = useState(false);
   const [realTerrainName, setRealTerrainName] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<GeocodeResultDto[]>([]);
@@ -479,9 +482,95 @@ export function AreaStepPanel({
           </section>
 
           <section className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-            <h3 className="text-xs font-bold uppercase tracking-wide text-[var(--text-primary)]">
-              Camadas e Arquivos GIS
-            </h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-bold uppercase tracking-wide text-[var(--text-primary)]">
+                Fontes de Dados Carregadas
+              </h3>
+              {isReadyForRain && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                  <CheckCircle2 className="h-3 w-3" />
+                  Pronto
+                </span>
+              )}
+            </div>
+
+            <div className="space-y-1.5 text-xs">
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+                    <Mountain className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                    Relevo (MDT)
+                  </div>
+                  <p className="truncate text-[10px] text-[var(--text-secondary)]">
+                    {reliefLayer
+                      ? reliefLayer.sourceFilename.includes('terrarium')
+                        ? 'SRTM / Copernicus (AWS Terrarium DEM)'
+                        : reliefLayer.sourceFilename
+                      : 'Ainda não carregado'}
+                  </p>
+                </div>
+                {reliefLayer ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                ) : (
+                  <span className="text-[10px] font-semibold text-amber-600">Pendente</span>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+                    <Waves className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+                    Hidrografia (Rios)
+                  </div>
+                  <p className="truncate text-[10px] text-[var(--text-secondary)]">
+                    {riversLayer
+                      ? riversLayer.sourceFilename.includes('openstreetmap')
+                        ? 'OpenStreetMap (Overpass API)'
+                        : riversLayer.sourceFilename
+                      : 'Opcional / não carregado'}
+                  </p>
+                </div>
+                {riversLayer ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                ) : (
+                  <span className="text-[10px] text-[var(--text-secondary)]">Opcional</span>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+                    <Trees className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                    Uso do Solo
+                  </div>
+                  <p className="truncate text-[10px] text-[var(--text-secondary)]">
+                    {landUseLayer
+                      ? landUseLayer.sourceFilename.includes('openstreetmap')
+                        ? 'OpenStreetMap (Overpass API)'
+                        : landUseLayer.sourceFilename
+                      : 'Ainda não carregado'}
+                  </p>
+                </div>
+                {landUseLayer ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                ) : (
+                  <span className="text-[10px] font-semibold text-amber-600">Pendente</span>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowManualImport((prev) => !prev)}
+              className="flex w-full items-center justify-between rounded-lg border border-dashed border-[var(--border-subtle)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]"
+            >
+              <span>Avançado: substituir por arquivos GIS locais</span>
+              {showManualImport || !isReadyForRain ? (
+                <ChevronUp className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" />
+              )}
+            </button>
 
             <input
               ref={reliefInputRef}
@@ -494,32 +583,6 @@ export function AreaStepPanel({
                 e.target.value = '';
               }}
             />
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-2.5">
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                  <Mountain className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
-                  Relevo (MDT)
-                  {reliefLayer && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />}
-                </div>
-                <p className="truncate text-[10px] text-[var(--text-secondary)]">
-                  {reliefLayer ? reliefLayer.sourceFilename : 'Aceita .asc ou .json'}
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={busyAction !== null}
-                onClick={() => reliefInputRef.current?.click()}
-                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-primary)] transition hover:bg-[var(--bg-muted)]"
-              >
-                {busyAction === 'relief' ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                ) : (
-                  <FileUp className="h-3 w-3" />
-                )}
-                Importar
-              </button>
-            </div>
-
             <input
               ref={riversInputRef}
               type="file"
@@ -531,32 +594,6 @@ export function AreaStepPanel({
                 e.target.value = '';
               }}
             />
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-2.5">
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                  <Waves className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
-                  Rios (GeoJSON)
-                  {riversLayer && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />}
-                </div>
-                <p className="truncate text-[10px] text-[var(--text-secondary)]">
-                  {riversLayer ? riversLayer.sourceFilename : 'Aceita .geojson'}
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={busyAction !== null}
-                onClick={() => riversInputRef.current?.click()}
-                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-primary)] transition hover:bg-[var(--bg-muted)]"
-              >
-                {busyAction === 'rivers' ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                ) : (
-                  <FileUp className="h-3 w-3" />
-                )}
-                Importar
-              </button>
-            </div>
-
             <input
               ref={landUseInputRef}
               type="file"
@@ -568,31 +605,52 @@ export function AreaStepPanel({
                 e.target.value = '';
               }}
             />
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-2.5">
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                  <Trees className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                  Uso do Solo
-                  {landUseLayer && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />}
-                </div>
-                <p className="truncate text-[10px] text-[var(--text-secondary)]">
-                  {landUseLayer ? landUseLayer.sourceFilename : 'Importe o relevo primeiro'}
-                </p>
+
+            {(showManualImport || !isReadyForRain) && (
+              <div className="grid grid-cols-3 gap-1.5 pt-1">
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() => reliefInputRef.current?.click()}
+                  className="inline-flex flex-col items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-2 text-[10px] font-semibold text-[var(--text-primary)] transition hover:bg-[var(--bg-muted)]"
+                >
+                  {busyAction === 'relief' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <FileUp className="h-3.5 w-3.5 text-amber-600" />
+                  )}
+                  Relevo (.asc)
+                </button>
+
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() => riversInputRef.current?.click()}
+                  className="inline-flex flex-col items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-2 text-[10px] font-semibold text-[var(--text-primary)] transition hover:bg-[var(--bg-muted)]"
+                >
+                  {busyAction === 'rivers' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <FileUp className="h-3.5 w-3.5 text-sky-600" />
+                  )}
+                  Rios (.geojson)
+                </button>
+
+                <button
+                  type="button"
+                  disabled={busyAction !== null || !project.grid}
+                  onClick={() => landUseInputRef.current?.click()}
+                  className="inline-flex flex-col items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-2 text-[10px] font-semibold text-[var(--text-primary)] transition hover:bg-[var(--bg-muted)] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  {busyAction === 'landuse' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <FileUp className="h-3.5 w-3.5 text-emerald-600" />
+                  )}
+                  Solo (.geojson)
+                </button>
               </div>
-              <button
-                type="button"
-                disabled={busyAction !== null || !project.grid}
-                onClick={() => landUseInputRef.current?.click()}
-                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-primary)] transition hover:bg-[var(--bg-muted)] disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                {busyAction === 'landuse' ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                ) : (
-                  <FileUp className="h-3 w-3" />
-                )}
-                Importar
-              </button>
-            </div>
+            )}
           </section>
 
           {composition.length > 0 && (

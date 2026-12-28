@@ -25,8 +25,11 @@ interface ComparisonStepPanelProps {
   selectedRestoredRunId: string | null;
   comparisonData: RunComparisonResponseDto | null;
   loadingComparison: boolean;
+  canRunAutoComparison: boolean;
+  isSimulating: boolean;
   onSelectBaselineRun: (id: string) => void;
   onSelectRestoredRun: (id: string) => void;
+  onRunAutoComparison: () => Promise<void>;
   onGoToRain: () => void;
   onGoToReforestation: () => void;
 }
@@ -103,8 +106,11 @@ export function ComparisonStepPanel({
   selectedRestoredRunId,
   comparisonData,
   loadingComparison,
+  canRunAutoComparison,
+  isSimulating,
   onSelectBaselineRun,
   onSelectRestoredRun,
+  onRunAutoComparison,
   onGoToRain,
   onGoToReforestation,
 }: ComparisonStepPanelProps) {
@@ -120,11 +126,29 @@ export function ComparisonStepPanel({
           Falta um cenário para comparar
         </h2>
         <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-          Para ativar o divisor deslizante no mapa e os cartões comparativos, você precisa de pelo
-          menos uma simulação <strong>base</strong> e uma simulação <strong>com reflorestamento</strong>.
+          Para ativar o divisor deslizante no mapa e os cartões comparativos, é preciso ter uma
+          simulação <strong>base</strong> e uma simulação <strong>com reflorestamento</strong>{' '}
+          neste projeto.
         </p>
 
         <div className="space-y-2 pt-1">
+          {canRunAutoComparison && (
+            <button
+              type="button"
+              disabled={isSimulating}
+              onClick={() => void onRunAutoComparison()}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[var(--forest-primary)] px-3 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-[var(--forest-hover)] disabled:opacity-55"
+            >
+              {isSimulating ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Columns2 className="h-4 w-4" />
+              )}
+              {isSimulating
+                ? 'Executando Antes e Depois...'
+                : 'Executar Antes e Depois automaticamente'}
+            </button>
+          )}
           {baselineRuns.length === 0 && (
             <button
               type="button"
@@ -138,10 +162,10 @@ export function ComparisonStepPanel({
             <button
               type="button"
               onClick={onGoToReforestation}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[var(--forest-primary)] px-3 py-2 text-xs font-semibold text-white"
+              className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-2 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-muted)]"
             >
-              <Trees className="h-4 w-4" />
-              Criar e simular Reflorestamento
+              <Trees className="h-4 w-4 text-[var(--forest-primary)]" />
+              Criar área de Reflorestamento
             </button>
           )}
         </div>
