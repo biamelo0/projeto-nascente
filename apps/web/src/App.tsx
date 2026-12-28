@@ -84,7 +84,9 @@ export function App() {
   const [realTerrainCenter, setRealTerrainCenter] = useState<[number, number] | null>([
     -43.1855, -22.5112,
   ]);
+  const [realTerrainLabel, setRealTerrainLabel] = useState<string | null>(null);
   const [realTerrainSizeMeters, setRealTerrainSizeMeters] = useState(1600);
+  const [isLoadingRealTerrain, setIsLoadingRealTerrain] = useState(false);
   const [flyToTarget, setFlyToTarget] = useState<{
     lng: number;
     lat: number;
@@ -347,10 +349,18 @@ export function App() {
     centerLng: number;
     sizeMeters: number;
   }) => {
-    const created = await nascenteApi.createRealTerrainProject(payload);
+    setIsLoadingRealTerrain(true);
+    setGlobalError(null);
+    let created: ProjectDetailDto;
+    try {
+      created = await nascenteApi.createRealTerrainProject(payload);
+    } finally {
+      setIsLoadingRealTerrain(false);
+    }
     await refreshProjectList();
     setActiveProject(created);
     setIsPickingRealTerrain(false);
+    setRealTerrainLabel(null);
     setLayers((prev) => ({ ...prev, basemap: true }));
     const initialScenarioId = created.rainfallScenarios[0]?.id ?? null;
     setSelectedScenarioId(initialScenarioId);
@@ -704,8 +714,9 @@ export function App() {
             }
           }}
           onCancelPickingRealTerrain={() => setIsPickingRealTerrain(false)}
-          onSelectRealTerrainCenter={(lngLat) => {
+          onSelectRealTerrainCenter={(lngLat, label) => {
             setRealTerrainCenter(lngLat);
+            setRealTerrainLabel(label ?? null);
             setFlyToTarget({
               lng: lngLat[0],
               lat: lngLat[1],
@@ -1053,8 +1064,43 @@ export function App() {
               onAddDraftPoint={handleAddDraftPoint}
               isPickingRealTerrain={isPickingRealTerrain}
               realTerrainCenter={realTerrainCenter}
+              realTerrainLabel={realTerrainLabel}
               realTerrainSizeMeters={realTerrainSizeMeters}
-              onPickRealTerrainCenter={(point) => setRealTerrainCenter(point)}
+              isLoadingRealTerrain={isLoadingRealTerrain}
+              onPickRealTerrainCenter={(point) => {
+                setRealTerrainCenter(point);
+                setRealTerrainLabel(`${point[1].toFixed(4)}, ${point[0].toFixed(4)}`);
+              }}
+              onSearchSelectLocation={({ lng, lat, label }) => {
+                setIsDrawingRestoration(false);
+                setIsPickingRealTerrain(true);
+                setLayers((prev) => ({ ...prev, basemap: true }));
+                setRealTerrainCenter([lng, lat]);
+                setRealTerrainLabel(label);
+                setFlyToTarget({ lng, lat, zoom: 13.6, key: Date.now() });
+                setActiveStep('area');
+              }}
+              onAnalyzeSelectedTerrain={async () => {
+                if (!realTerrainCenter) return;
+                try {
+                  await handleLoadRealTerrain({
+                    name: realTerrainLabel ?? undefined,
+                    centerLng: realTerrainCenter[0],
+                    centerLat: realTerrainCenter[1],
+                    sizeMeters: realTerrainSizeMeters,
+                  });
+                } catch (error) {
+                  setGlobalError(
+                    error instanceof Error
+                      ? error.message
+                      : 'Não foi possível carregar o terreno real selecionado.',
+                  );
+                }
+              }}
+              onCancelPickingRealTerrain={() => {
+                setIsPickingRealTerrain(false);
+                setRealTerrainLabel(null);
+              }}
               flyToTarget={flyToTarget}
             />
           )}

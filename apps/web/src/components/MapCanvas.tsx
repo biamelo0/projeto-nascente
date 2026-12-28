@@ -16,6 +16,7 @@ import {
   unpackFrameDepthGrid,
 } from '../utils/map-rendering';
 import { DepthLegend } from './DepthLegend';
+import { MapSearchBar } from './MapSearchBar';
 
 export interface LayerVisibility {
   basemap: boolean;
@@ -39,8 +40,13 @@ interface MapCanvasProps {
   onAddDraftPoint: (point: [number, number]) => void;
   isPickingRealTerrain: boolean;
   realTerrainCenter: [number, number] | null;
+  realTerrainLabel: string | null;
   realTerrainSizeMeters: number;
+  isLoadingRealTerrain: boolean;
   onPickRealTerrainCenter: (point: [number, number]) => void;
+  onSearchSelectLocation: (location: { lng: number; lat: number; label: string }) => void;
+  onAnalyzeSelectedTerrain: () => Promise<void>;
+  onCancelPickingRealTerrain: () => void;
   flyToTarget: { lng: number; lat: number; zoom?: number; key: number } | null;
 }
 
@@ -141,8 +147,13 @@ export function MapCanvas({
   onAddDraftPoint,
   isPickingRealTerrain,
   realTerrainCenter,
+  realTerrainLabel,
   realTerrainSizeMeters,
+  isLoadingRealTerrain,
   onPickRealTerrainCenter,
+  onSearchSelectLocation,
+  onAnalyzeSelectedTerrain,
+  onCancelPickingRealTerrain,
   flyToTarget,
 }: MapCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -793,15 +804,18 @@ export function MapCanvas({
         )}
       </div>
 
-      {isPickingRealTerrain && (
-        <div className="pointer-events-none absolute left-1/2 top-3 z-20 -translate-x-1/2 rounded-full border border-sky-500/50 bg-sky-700 px-3.5 py-1.5 text-xs font-semibold text-white shadow-lg">
-          Clique em qualquer ponto do mapa para posicionar o recorte de terreno real (SRTM + OSM)
-        </div>
-      )}
+      <MapSearchBar
+        onSelectLocation={onSearchSelectLocation}
+        selectedLabel={realTerrainLabel}
+        isPickingRealTerrain={isPickingRealTerrain}
+        isLoadingTerrain={isLoadingRealTerrain}
+        onAnalyzeSelectedTerrain={onAnalyzeSelectedTerrain}
+        onClearSelection={onCancelPickingRealTerrain}
+      />
 
       {!isPickingRealTerrain && isDrawingRestoration && (
         <div
-          className={`pointer-events-none absolute left-1/2 top-3 z-20 -translate-x-1/2 rounded-full border px-3.5 py-1.5 text-xs font-semibold text-white shadow-lg ${
+          className={`pointer-events-none absolute left-1/2 top-16 z-20 -translate-x-1/2 rounded-full border px-3.5 py-1.5 text-xs font-semibold text-white shadow-lg ${
             outsideDrawWarning
               ? 'border-amber-400 bg-amber-600'
               : 'border-emerald-600/50 bg-emerald-700'
@@ -814,13 +828,13 @@ export function MapCanvas({
       )}
 
       {!isPickingRealTerrain && !isDrawingRestoration && project?.isFictionalSample && (
-        <div className="pointer-events-none absolute left-1/2 top-3 z-10 -translate-x-1/2 rounded-full border border-amber-500/40 bg-[var(--bg-card)]/95 px-3 py-1 text-[11px] font-semibold text-amber-800 shadow-sm backdrop-blur-sm dark:text-amber-300">
+        <div className="pointer-events-none absolute left-1/2 top-16 z-10 -translate-x-1/2 rounded-full border border-amber-500/40 bg-[var(--bg-card)]/95 px-3 py-1 text-[11px] font-semibold text-amber-800 shadow-sm backdrop-blur-sm dark:text-amber-300">
           Dados Fictícios • Exemplo Educativo
         </div>
       )}
 
       {!isPickingRealTerrain && !isDrawingRestoration && project && !project.isFictionalSample && (
-        <div className="pointer-events-none absolute left-1/2 top-3 z-10 -translate-x-1/2 rounded-full border border-emerald-500/40 bg-[var(--bg-card)]/95 px-3 py-1 text-[11px] font-semibold text-emerald-800 shadow-sm backdrop-blur-sm dark:text-emerald-300">
+        <div className="pointer-events-none absolute left-1/2 top-16 z-10 -translate-x-1/2 rounded-full border border-emerald-500/40 bg-[var(--bg-card)]/95 px-3 py-1 text-[11px] font-semibold text-emerald-800 shadow-sm backdrop-blur-sm dark:text-emerald-300">
           Terreno Real • SRTM + OpenStreetMap (Modelo não calibrado)
         </div>
       )}
