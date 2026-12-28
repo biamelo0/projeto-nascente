@@ -478,6 +478,11 @@ export interface DateWeatherReportDto {
   hourly: Array<{ hourLabel: string; precipitationMm: number }>;
 }
 
+export interface RadarFrameDto {
+  timeIso: string;
+  tileUrlTemplate: string;
+}
+
 export interface WeatherForecastResponseDto {
   lat: number;
   lng: number;
@@ -493,6 +498,7 @@ export interface WeatherForecastResponseDto {
   peakHourIso: string | null;
   radarTileUrlTemplate: string | null;
   radarFrameTimeIso: string | null;
+  radarFrames?: RadarFrameDto[];
   hourly: HourlyForecastPointDto[];
   dailyForecast: DailyRiskForecastDto[];
   highestRiskDays: DailyRiskForecastDto[];

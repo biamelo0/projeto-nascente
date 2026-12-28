@@ -4,6 +4,7 @@ import type {
   DateWeatherReportDto,
   FloodRiskLevel,
   HourlyForecastPointDto,
+  RadarFrameDto,
   WeatherForecastResponseDto,
 } from '@nascente/shared-types';
 
@@ -61,6 +62,7 @@ export class WeatherService {
       ...forecast,
       radarTileUrlTemplate: radar.tileUrlTemplate,
       radarFrameTimeIso: radar.frameTimeIso,
+      radarFrames: radar.frames,
     };
 
     this.cache.set(cacheKey, {
@@ -301,13 +303,14 @@ export class WeatherService {
   private async fetchRainViewerRadar(): Promise<{
     tileUrlTemplate: string | null;
     frameTimeIso: string | null;
+    frames: RadarFrameDto[];
   }> {
     try {
       const response = await fetch('https://api.rainviewer.com/public/weather-maps.json', {
         headers: { Accept: 'application/json', 'User-Agent': USER_AGENT },
       });
       if (!response.ok) {
-        return { tileUrlTemplate: null, frameTimeIso: null };
+        return { tileUrlTemplate: null, frameTimeIso: null, frames: [] };
       }
 
       const payload = (await response.json()) as {
@@ -319,19 +322,25 @@ export class WeatherService {
 
       const host = payload.host ?? 'https://tilecache.rainviewer.com';
       const past = payload.radar?.past ?? [];
-      const latest = past[past.length - 1];
-      if (!latest?.path) {
-        return { tileUrlTemplate: null, frameTimeIso: null };
+      const recent = past.slice(-6).filter((item) => Boolean(item?.path));
+      const frames: RadarFrameDto[] = recent.map((item) => ({
+        timeIso: new Date(item.time * 1000).toISOString(),
+        tileUrlTemplate: `${host}${item.path}/256/{z}/{x}/{y}/2/1_1.png`,
+      }));
+      const latest = frames[frames.length - 1];
+      if (!latest) {
+        return { tileUrlTemplate: null, frameTimeIso: null, frames: [] };
       }
 
       return {
-        tileUrlTemplate: `${host}${latest.path}/256/{z}/{x}/{y}/2/1_1.png`,
-        frameTimeIso: new Date(latest.time * 1000).toISOString(),
+        tileUrlTemplate: latest.tileUrlTemplate,
+        frameTimeIso: latest.timeIso,
+        frames,
       };
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       this.logger.warn(`RainViewer indisponível (${msg}).`);
-      return { tileUrlTemplate: null, frameTimeIso: null };
+      return { tileUrlTemplate: null, frameTimeIso: null, frames: [] };
     }
   }
 }

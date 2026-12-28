@@ -2,18 +2,23 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
 import {
   Box,
+  Building2,
   CloudRain,
   Droplets,
   Layers,
+  LocateFixed,
   Map as MapIcon,
   Mountain,
+  Radar,
   Trees,
   Waves,
+  ZoomOut,
 } from 'lucide-react';
 import {
   LAND_USE_CATALOG,
   type HydraulicStructureType,
   type ProjectDetailDto,
+  type RadarFrameDto,
   type SimulationFrameDto,
 } from '@nascente/shared-types';
 import {
@@ -47,6 +52,7 @@ interface MapCanvasProps {
   frames: SimulationFrameDto[];
   playhead: number;
   animationPhase: number;
+  isPlaying: boolean;
   selectedRestorationPlanId: string | null;
   isDrawingRestoration: boolean;
   draftPolygonPoints: Array<[number, number]>;
@@ -57,6 +63,7 @@ interface MapCanvasProps {
   realTerrainSizeMeters: number;
   isLoadingRealTerrain: boolean;
   radarTileUrlTemplate: string | null;
+  radarFrames: RadarFrameDto[];
   placingStructureType: HydraulicStructureType | null;
   onPlaceStructureAtPoint: (point: [number, number]) => void;
   onPickRealTerrainCenter: (point: [number, number]) => void;
@@ -81,6 +88,22 @@ function buildBasemapStyle(
 ): maplibregl.StyleSpecification {
   return {
     version: 8,
+    light: {
+      anchor: 'map',
+      position: [1.5, 315, 38],
+      color: darkMode ? '#cbd5e1' : '#fff8e7',
+      intensity: 0.48,
+    },
+    sky: view3D
+      ? {
+          'sky-color': darkMode ? '#0f172a' : '#3b82f6',
+          'horizon-color': darkMode ? '#1e293b' : '#e0f2fe',
+          'fog-color': darkMode ? '#0f172a' : '#dbeafe',
+          'sky-horizon-blend': 0.58,
+          'horizon-fog-blend': 0.78,
+          'fog-ground-blend': 0.52,
+        }
+      : undefined,
     sources: {
       osm: {
         type: 'raster',
@@ -104,6 +127,17 @@ function buildBasemapStyle(
         tileSize: 256,
         maxzoom: 14,
       },
+      'nascente-hillshade-dem': {
+        type: 'raster-dem',
+        tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],
+        encoding: 'terrarium',
+        tileSize: 256,
+        maxzoom: 14,
+      },
+      openfreemap: {
+        type: 'vector',
+        url: 'https://tiles.openfreemap.org/planet',
+      },
     },
     layers: [
       {
@@ -119,8 +153,8 @@ function buildBasemapStyle(
         source: 'osm',
         layout: { visibility: !view3D && showBasemap ? 'visible' : 'none' },
         paint: {
-          'raster-opacity': darkMode ? 0.35 : 0.62,
-          'raster-saturation': darkMode ? -0.6 : -0.35,
+          'raster-opacity': darkMode ? 0.38 : 0.68,
+          'raster-saturation': darkMode ? -0.55 : -0.25,
           'raster-brightness-max': darkMode ? 0.55 : 0.96,
         },
       },
@@ -131,6 +165,47 @@ function buildBasemapStyle(
         layout: { visibility: view3D ? 'visible' : 'none' },
         paint: {
           'raster-opacity': 1,
+          'raster-contrast': 0.08,
+          'raster-saturation': 0.08,
+        },
+      },
+      {
+        id: 'nascente-hillshade-layer',
+        type: 'hillshade',
+        source: 'nascente-hillshade-dem',
+        layout: { visibility: 'visible' },
+        paint: {
+          'hillshade-exaggeration': view3D ? 0.85 : 0.52,
+          'hillshade-illumination-direction': 315,
+          'hillshade-illumination-anchor': 'map',
+          'hillshade-shadow-color': '#0b192c',
+          'hillshade-highlight-color': '#fff8e1',
+          'hillshade-accent-color': '#1e3a5f',
+        },
+      },
+      {
+        id: 'nascente-buildings-3d',
+        type: 'fill-extrusion',
+        source: 'openfreemap',
+        'source-layer': 'building',
+        minzoom: 13,
+        layout: { visibility: view3D ? 'visible' : 'none' },
+        paint: {
+          'fill-extrusion-color': [
+            'interpolate',
+            ['linear'],
+            ['coalesce', ['get', 'render_height'], 6],
+            0,
+            '#e2d9cb',
+            12,
+            '#cbd5e1',
+            35,
+            '#94a3b8',
+          ],
+          'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 6.5],
+          'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
+          'fill-extrusion-opacity': 0.78,
+          'fill-extrusion-vertical-gradient': true,
         },
       },
     ],
@@ -188,6 +263,7 @@ export function MapCanvas({
   frames,
   playhead,
   animationPhase,
+  isPlaying,
   selectedRestorationPlanId,
   isDrawingRestoration,
   draftPolygonPoints,
@@ -198,6 +274,7 @@ export function MapCanvas({
   realTerrainSizeMeters,
   isLoadingRealTerrain,
   radarTileUrlTemplate,
+  radarFrames,
   placingStructureType,
   onPlaceStructureAtPoint,
   onPickRealTerrainCenter,
@@ -208,15 +285,34 @@ export function MapCanvas({
 }: MapCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const floodCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rainCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const styleReadyRef = useRef(false);
   const prevDarkModeRef = useRef(darkMode);
   const prevView3DRef = useRef(view3D);
+  const prevRainCloudsRef = useRef(layers.rainClouds);
   const pending3DCenterRef = useRef<[number, number] | null>(null);
   const [styleRevision, setStyleRevision] = useState(0);
+  const [radarFrameIndex, setRadarFrameIndex] = useState(0);
+  const [terrainExaggeration, setTerrainExaggeration] = useState(2.6);
+  const [showBuildings3D, setShowBuildings3D] = useState(true);
   const [layersOpen, setLayersOpen] = useState(true);
   const [inspection, setInspection] = useState<CellInspection | null>(null);
   const [outsideDrawWarning, setOutsideDrawWarning] = useState(false);
+
+  const effectiveRadarFrames = useMemo<RadarFrameDto[]>(() => {
+    if (radarFrames.length > 0) return radarFrames.slice(-6);
+    if (radarTileUrlTemplate) {
+      return [{ timeIso: '', tileUrlTemplate: radarTileUrlTemplate }];
+    }
+    return [];
+  }, [radarFrames, radarTileUrlTemplate]);
+
+  const currentRainfallMmPerHour = useMemo(() => {
+    if (frames.length === 0) return 0;
+    const idx = Math.max(0, Math.min(frames.length - 1, Math.round(playhead)));
+    return frames[idx]?.rainfallRateMmPerHour ?? 0;
+  }, [frames, playhead]);
 
   const reliefUrl = useMemo(() => {
     if (!project?.grid || !project.elevationMeters) return null;
@@ -385,6 +481,12 @@ export function MapCanvas({
     if (!map || !styleReadyRef.current || !floodCanvas) return;
 
     const layerIds = [
+      'nascente-radar-0',
+      'nascente-radar-1',
+      'nascente-radar-2',
+      'nascente-radar-3',
+      'nascente-radar-4',
+      'nascente-radar-5',
       'nascente-radar-clouds',
       'nascente-structures',
       'nascente-pick-center',
@@ -407,6 +509,12 @@ export function MapCanvas({
     }
 
     const sourceIds = [
+      'nascente-radar-0',
+      'nascente-radar-1',
+      'nascente-radar-2',
+      'nascente-radar-3',
+      'nascente-radar-4',
+      'nascente-radar-5',
       'nascente-radar-clouds',
       'nascente-structures',
       'nascente-pick',
@@ -456,23 +564,26 @@ export function MapCanvas({
     };
 
     const addRadarLayer = () => {
-      if (!radarTileUrlTemplate) return;
-      map.addSource('nascente-radar-clouds', {
-        type: 'raster',
-        tiles: [radarTileUrlTemplate],
-        tileSize: 256,
-        maxzoom: 10,
-      });
-      map.addLayer({
-        id: 'nascente-radar-clouds',
-        type: 'raster',
-        source: 'nascente-radar-clouds',
-        layout: { visibility: layers.rainClouds ? 'visible' : 'none' },
-        paint: {
-          'raster-opacity': 0.68,
-          'raster-resampling': 'linear',
-          'raster-fade-duration': 0,
-        },
+      if (effectiveRadarFrames.length === 0) return;
+      effectiveRadarFrames.forEach((frame, idx) => {
+        const id = `nascente-radar-${idx}`;
+        map.addSource(id, {
+          type: 'raster',
+          tiles: [frame.tileUrlTemplate],
+          tileSize: 256,
+          maxzoom: 7,
+        });
+        map.addLayer({
+          id,
+          type: 'raster',
+          source: id,
+          layout: { visibility: layers.rainClouds ? 'visible' : 'none' },
+          paint: {
+            'raster-opacity': idx === effectiveRadarFrames.length - 1 ? 0.72 : 0,
+            'raster-resampling': 'linear',
+            'raster-fade-duration': 0,
+          },
+        });
       });
     };
 
@@ -675,7 +786,7 @@ export function MapCanvas({
     project?.riversGeoJson,
     reliefUrl,
     landUseUrl,
-    radarTileUrlTemplate,
+    effectiveRadarFrames,
     darkMode,
   ]);
 
@@ -738,26 +849,144 @@ export function MapCanvas({
     };
     setVis('osm-tiles', !view3D && layers.basemap);
     setVis('satellite-tiles', view3D);
-    setVis('nascente-radar-clouds', layers.rainClouds);
-    setVis('nascente-relief', layers.relief);
+    setVis('nascente-hillshade-layer', view3D || layers.relief);
+    setVis('nascente-buildings-3d', view3D && showBuildings3D);
+    for (let i = 0; i < 6; i++) {
+      setVis(`nascente-radar-${i}`, layers.rainClouds);
+    }
+    setVis('nascente-relief', !view3D && layers.relief);
     setVis('nascente-landuse', layers.landUse);
     setVis('nascente-rivers', layers.rivers);
     setVis('nascente-rivers-glow', layers.rivers);
     setVis('nascente-flood', layers.flood);
 
+    if (map.getLayer('nascente-hillshade-layer')) {
+      map.setPaintProperty('nascente-hillshade-layer', 'hillshade-exaggeration', view3D ? 0.85 : 0.52);
+    }
     if (map.getLayer('nascente-relief')) {
-      map.setPaintProperty('nascente-relief', 'raster-opacity', view3D ? 0.18 : 0.88);
+      map.setPaintProperty('nascente-relief', 'raster-opacity', view3D ? 0 : 0.62);
     }
     if (map.getLayer('nascente-landuse')) {
-      map.setPaintProperty('nascente-landuse', 'raster-opacity', view3D ? 0.16 : 0.52);
+      map.setPaintProperty('nascente-landuse', 'raster-opacity', view3D ? 0.12 : 0.38);
     }
 
     if (view3D && map.getSource('nascente-terrain-3d')) {
-      map.setTerrain({ source: 'nascente-terrain-3d', exaggeration: 1.5 });
+      map.setTerrain({ source: 'nascente-terrain-3d', exaggeration: terrainExaggeration });
+      map.setSky({
+        'sky-color': darkMode ? '#0f172a' : '#3b82f6',
+        'horizon-color': darkMode ? '#1e293b' : '#e0f2fe',
+        'fog-color': darkMode ? '#0f172a' : '#dbeafe',
+        'sky-horizon-blend': 0.58,
+        'horizon-fog-blend': 0.78,
+        'fog-ground-blend': 0.52,
+      });
     } else {
       map.setTerrain(null);
+      map.setSky({});
     }
-  }, [layers, view3D, styleRevision]);
+  }, [layers, view3D, terrainExaggeration, showBuildings3D, darkMode, styleRevision]);
+
+  useEffect(() => {
+    const wasEnabled = prevRainCloudsRef.current;
+    prevRainCloudsRef.current = layers.rainClouds;
+    const map = mapRef.current;
+    if (!map || wasEnabled || !layers.rainClouds) return;
+    if (map.getZoom() > 10) {
+      map.easeTo({ zoom: 7.4, pitch: 0, bearing: 0, duration: 900 });
+    }
+  }, [layers.rainClouds]);
+
+  useEffect(() => {
+    if (!layers.rainClouds || effectiveRadarFrames.length <= 1) {
+      setRadarFrameIndex(Math.max(0, effectiveRadarFrames.length - 1));
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setRadarFrameIndex((prev) => (prev + 1) % effectiveRadarFrames.length);
+    }, 700);
+    return () => window.clearInterval(timer);
+  }, [layers.rainClouds, effectiveRadarFrames.length]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleReadyRef.current || effectiveRadarFrames.length === 0) return;
+    const activeIdx = radarFrameIndex % effectiveRadarFrames.length;
+    for (let i = 0; i < effectiveRadarFrames.length; i++) {
+      const layerId = `nascente-radar-${i}`;
+      if (map.getLayer(layerId)) {
+        map.setPaintProperty(
+          layerId,
+          'raster-opacity',
+          layers.rainClouds && i === activeIdx ? 0.72 : 0,
+        );
+      }
+    }
+  }, [radarFrameIndex, layers.rainClouds, effectiveRadarFrames.length, styleRevision]);
+
+  useEffect(() => {
+    const canvas = rainCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const shouldRenderRain = isPlaying && currentRainfallMmPerHour > 0.2;
+    if (!shouldRenderRain) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
+
+    const parent = canvas.parentElement;
+    const w = parent ? parent.clientWidth : 800;
+    const h = parent ? parent.clientHeight : 600;
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+
+    const intensity = Math.min(1, currentRainfallMmPerHour / 45);
+    const dropCount = Math.round(35 + intensity * 120);
+    const drops = Array.from({ length: dropCount }, (_, i) => ({
+      x: ((i * 73.13) % 1) * w,
+      y: ((i * 37.91) % 1) * h,
+      len: 10 + (i % 4) * 5 + intensity * 10,
+      speed: 420 + (i % 5) * 90 + intensity * 260,
+    }));
+
+    let rafId = 0;
+    let lastTs = performance.now();
+
+    const render = (now: number) => {
+      const dt = Math.min(0.05, (now - lastTs) / 1000);
+      lastTs = now;
+      ctx.clearRect(0, 0, w, h);
+      ctx.strokeStyle = darkMode
+        ? `rgba(186, 230, 253, ${0.18 + intensity * 0.26})`
+        : `rgba(2, 132, 199, ${0.16 + intensity * 0.24})`;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      for (const drop of drops) {
+        drop.x -= drop.speed * 0.16 * dt;
+        drop.y += drop.speed * dt;
+        if (drop.y > h) {
+          drop.y = -drop.len;
+          drop.x = Math.random() * (w + 120);
+        }
+        if (drop.x < -20) {
+          drop.x = w + 20;
+        }
+        ctx.moveTo(drop.x, drop.y);
+        ctx.lineTo(drop.x - drop.len * 0.16, drop.y + drop.len);
+      }
+      ctx.stroke();
+      rafId = window.requestAnimationFrame(render);
+    };
+
+    rafId = window.requestAnimationFrame(render);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    };
+  }, [isPlaying, currentRainfallMmPerHour, darkMode]);
 
   useEffect(() => {
     if (prevView3DRef.current === view3D) return;
@@ -776,10 +1005,10 @@ export function MapCanvas({
       }
       map.easeTo({
         ...(targetCenter ? { center: targetCenter } : {}),
-        pitch: 58,
-        bearing: -24,
-        zoom: Math.max(map.getZoom(), 14.3),
-        duration: 900,
+        pitch: 62,
+        bearing: -26,
+        zoom: Math.max(map.getZoom(), 14.5),
+        duration: 950,
       });
     } else {
       map.easeTo({
@@ -962,10 +1191,46 @@ export function MapCanvas({
     LAND_USE_CATALOG.urban_impervious,
   ];
 
+  const activeRadarFrame =
+    effectiveRadarFrames.length > 0
+      ? effectiveRadarFrames[radarFrameIndex % effectiveRadarFrames.length]
+      : null;
+
+  const activeRadarTimeLabel = useMemo(() => {
+    if (!activeRadarFrame?.timeIso) return '';
+    const dt = new Date(activeRadarFrame.timeIso);
+    if (Number.isNaN(dt.getTime())) return '';
+    return dt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  }, [activeRadarFrame?.timeIso]);
+
+  const handleZoomOutForRadar = () => {
+    const map = mapRef.current;
+    if (!map) return;
+    map.easeTo({ zoom: 7.2, pitch: 0, bearing: 0, duration: 850 });
+  };
+
+  const handleZoomBackToProject = () => {
+    const map = mapRef.current;
+    if (!map || !project?.grid) return;
+    const [minLng, minLat, maxLng, maxLat] = project.grid.bbox;
+    map.fitBounds(
+      [
+        [minLng, minLat],
+        [maxLng, maxLat],
+      ],
+      { padding: 52, duration: 750 },
+    );
+  };
+
   return (
     <div className="relative h-full w-full overflow-hidden bg-[var(--bg-muted)]">
       <canvas ref={floodCanvasRef} width={280} height={280} className="hidden" />
       <div ref={containerRef} className="h-full w-full" aria-label="Mapa interativo da bacia hidrográfica" />
+      <canvas
+        ref={rainCanvasRef}
+        className="pointer-events-none absolute inset-0 z-[5] h-full w-full"
+        aria-hidden="true"
+      />
 
       <div className="absolute left-3 top-3 z-10 flex flex-col gap-2">
         <div className="flex items-center gap-2">
@@ -1090,8 +1355,36 @@ export function MapCanvas({
       )}
 
       {!isPickingRealTerrain && !isDrawingRestoration && !placingStructureType && view3D && (
-        <div className="pointer-events-none absolute left-1/2 top-16 z-10 -translate-x-1/2 rounded-full border border-sky-400/50 bg-sky-900/90 px-3.5 py-1 text-[11px] font-semibold text-white shadow-md backdrop-blur-sm">
-          Modo 3D Real (Satélite + Relevo SRTM) • Arraste com botão direito para girar
+        <div className="absolute left-1/2 top-16 z-10 flex -translate-x-1/2 flex-wrap items-center gap-2.5 rounded-full border border-sky-400/50 bg-slate-900/90 px-3.5 py-1.5 text-[11px] font-semibold text-white shadow-lg backdrop-blur-sm">
+          <span className="flex items-center gap-1.5">
+            <Mountain className="h-3.5 w-3.5 text-sky-300" />
+            Relevo {terrainExaggeration.toFixed(1)}x
+          </span>
+          <input
+            type="range"
+            min={1}
+            max={4.5}
+            step={0.2}
+            value={terrainExaggeration}
+            onChange={(e) => setTerrainExaggeration(Number(e.target.value))}
+            aria-label="Intensidade do relevo 3D"
+            className="h-1.5 w-20 cursor-pointer accent-sky-400"
+          />
+          <button
+            type="button"
+            onClick={() => setShowBuildings3D((prev) => !prev)}
+            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold transition ${
+              showBuildings3D
+                ? 'bg-sky-500 text-white'
+                : 'bg-white/15 text-slate-200 hover:bg-white/25'
+            }`}
+          >
+            <Building2 className="h-3 w-3" />
+            Prédios 3D
+          </button>
+          <span className="hidden text-[10px] font-normal text-sky-200/85 md:inline">
+            • Botão direito gira
+          </span>
         </div>
       )}
 
@@ -1122,6 +1415,49 @@ export function MapCanvas({
               {inspection.severityLabel ? ` (${inspection.severityLabel})` : ''}
             </span>
           </div>
+        </div>
+      )}
+
+      {layers.rainClouds && (
+        <div className="absolute bottom-20 left-1/2 z-10 flex -translate-x-1/2 flex-wrap items-center gap-2 rounded-xl border border-sky-500/45 bg-[var(--bg-card)]/95 px-3 py-2 text-[11px] shadow-lg backdrop-blur-sm lg:bottom-4">
+          <span className="flex items-center gap-1.5 font-semibold text-sky-700 dark:text-sky-300">
+            <Radar className="h-3.5 w-3.5 animate-pulse" />
+            Ondas de Chuva (Radar)
+            {activeRadarTimeLabel && (
+              <span className="font-mono text-[10px] text-[var(--text-secondary)]">
+                {activeRadarTimeLabel}
+              </span>
+            )}
+          </span>
+
+          <div className="hidden items-center gap-1 text-[10px] text-[var(--text-secondary)] sm:flex">
+            <span className="h-2.5 w-2.5 rounded-full bg-[#88d8f7]" title="Chuva fraca" />
+            <span className="h-2.5 w-2.5 rounded-full bg-[#22c55e]" title="Moderada" />
+            <span className="h-2.5 w-2.5 rounded-full bg-[#facc15]" title="Forte" />
+            <span className="h-2.5 w-2.5 rounded-full bg-[#ef4444]" title="Tempestade" />
+          </div>
+
+          <button
+            type="button"
+            onClick={handleZoomOutForRadar}
+            className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2 py-1 text-[10px] font-semibold text-white transition hover:bg-sky-700"
+            title="Afastar zoom para visualizar frentes de chuva na região"
+          >
+            <ZoomOut className="h-3 w-3" />
+            Ver frente
+          </button>
+
+          {project?.grid && (
+            <button
+              type="button"
+              onClick={handleZoomBackToProject}
+              className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] font-semibold text-[var(--text-primary)] transition hover:bg-[var(--bg-muted)]"
+              title="Centralizar novamente na área simulada"
+            >
+              <LocateFixed className="h-3 w-3" />
+              Área
+            </button>
+          )}
         </div>
       )}
 

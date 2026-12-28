@@ -82,11 +82,12 @@ function sampleBilinear(
 }
 
 const RELIEF_STOPS: Array<[number, [number, number, number]]> = [
-  [0.0, [212, 232, 206]],
-  [0.25, [196, 220, 178]],
-  [0.55, [222, 212, 168]],
-  [0.8, [202, 176, 138]],
-  [1.0, [168, 140, 114]],
+  [0.0, [168, 208, 162]],
+  [0.2, [190, 218, 164]],
+  [0.45, [224, 216, 168]],
+  [0.7, [206, 174, 134]],
+  [0.88, [176, 144, 118]],
+  [1.0, [148, 126, 114]],
 ];
 
 function clipCanvasToBoundary(
@@ -122,8 +123,8 @@ export function renderReliefDataUrl(
   elevationMeters: number[],
   boundaryGeoJson?: GeoJsonFeatureCollection | null,
 ): string {
-  const width = 360;
-  const height = 360;
+  const width = 512;
+  const height = 512;
   const rawCanvas = document.createElement('canvas');
   rawCanvas.width = width;
   rawCanvas.height = height;
@@ -137,11 +138,13 @@ export function renderReliefDataUrl(
     if (z > maxElev) maxElev = z;
   }
   const span = Math.max(1e-3, maxElev - minElev);
-  const contourInterval = span > 40 ? 5 : 2;
+  const contourInterval = span > 80 ? 10 : span > 30 ? 5 : 2;
+  const majorInterval = contourInterval * 5;
   const worldWidth = grid.cols * grid.cellSizeMeters;
   const worldHeight = grid.rows * grid.cellSizeMeters;
   const dxMeters = worldWidth / width;
   const dyMeters = worldHeight / height;
+  const zExag = span < 45 ? 3.2 : span < 120 ? 2.2 : 1.5;
 
   const sampled = new Float32Array(width * height);
   for (let y = 0; y < height; y++) {
@@ -167,24 +170,36 @@ export function renderReliefDataUrl(
       const zU = sampled[Math.max(0, y - 1) * width + x];
       const zD = sampled[Math.min(height - 1, y + 1) * width + x];
 
-      const dzdx = (zR - zL) / (2 * dxMeters);
-      const dzdy = (zD - zU) / (2 * dyMeters);
-      const shadeRaw =
-        (-dzdx * 0.7 - dzdy * 0.7 + 0.72) / Math.sqrt(dzdx * dzdx + dzdy * dzdy + 1);
-      let shade = Math.max(0.7, Math.min(1.16, 0.72 + shadeRaw * 0.44));
+      const dzdx = ((zR - zL) / (2 * dxMeters)) * zExag;
+      const dzdy = ((zD - zU) / (2 * dyMeters)) * zExag;
+      const invNorm = 1 / Math.sqrt(dzdx * dzdx + dzdy * dzdy + 1);
+      const nx = -dzdx * invNorm;
+      const ny = -dzdy * invNorm;
+      const nz = invNorm;
 
-      const bandHere = Math.floor(z / contourInterval);
-      const bandRight = Math.floor(zR / contourInterval);
-      const bandDown = Math.floor(zD / contourInterval);
-      if (bandHere !== bandRight || bandHere !== bandDown) {
-        shade *= 0.86;
+      const sunPrimary = Math.max(0, nx * -0.58 + ny * -0.58 + nz * 0.57);
+      const sunFill = Math.max(0, nx * 0.45 + ny * -0.35 + nz * 0.82);
+      const combined = sunPrimary * 0.72 + sunFill * 0.28;
+      let shade = Math.max(0.56, Math.min(1.26, 0.56 + combined * 0.72));
+
+      const minorHere = Math.floor(z / contourInterval);
+      const minorRight = Math.floor(zR / contourInterval);
+      const minorDown = Math.floor(zD / contourInterval);
+      const majorHere = Math.floor(z / majorInterval);
+      const majorRight = Math.floor(zR / majorInterval);
+      const majorDown = Math.floor(zD / majorInterval);
+
+      if (majorHere !== majorRight || majorHere !== majorDown) {
+        shade *= 0.74;
+      } else if (minorHere !== minorRight || minorHere !== minorDown) {
+        shade *= 0.88;
       }
 
       const px = idx * 4;
       data[px] = Math.min(255, Math.round(baseR * shade));
       data[px + 1] = Math.min(255, Math.round(baseG * shade));
       data[px + 2] = Math.min(255, Math.round(baseB * shade));
-      data[px + 3] = 232;
+      data[px + 3] = 225;
     }
   }
 

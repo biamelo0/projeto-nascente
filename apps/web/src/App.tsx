@@ -1356,6 +1356,7 @@ export function App() {
               frames={isPickingRealTerrain ? [] : (activeRun?.frames ?? [])}
               playhead={playhead}
               animationPhase={animationPhase}
+              isPlaying={isPlaying}
               selectedRestorationPlanId={selectedRestorationPlanId}
               isDrawingRestoration={isDrawingRestoration}
               draftPolygonPoints={draftPolygonPoints}
@@ -1366,6 +1367,7 @@ export function App() {
               realTerrainSizeMeters={realTerrainSizeMeters}
               isLoadingRealTerrain={isLoadingRealTerrain}
               radarTileUrlTemplate={weather?.radarTileUrlTemplate ?? null}
+              radarFrames={weather?.radarFrames ?? []}
               placingStructureType={placingStructureType}
               onPlaceStructureAtPoint={(pt) => void handlePlaceStructureAtPoint(pt)}
               onPickRealTerrainCenter={(point) => {
