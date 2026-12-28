@@ -1,10 +1,12 @@
 import { useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowRight,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  CloudRain,
   Compass,
   FileUp,
   FlaskConical,
@@ -21,6 +23,7 @@ import {
 import type { GeocodeResultDto, ProjectDetailDto } from '@nascente/shared-types';
 import { nascenteApi } from '../services/api';
 import { summarizeLandUseComposition } from '../utils/map-rendering';
+import { computeTerrainDiagnostics } from '../utils/terrain-diagnostics';
 
 interface AreaStepPanelProps {
   project: ProjectDetailDto | null;
@@ -44,6 +47,7 @@ interface AreaStepPanelProps {
   onImportRivers: (file: File) => Promise<void>;
   onImportLandUse: (file: File) => Promise<void>;
   onNextStep: () => void;
+  onGoToReforestation: () => void;
 }
 
 const REAL_BRAZIL_PRESETS: Array<{
@@ -95,6 +99,7 @@ export function AreaStepPanel({
   onImportRivers,
   onImportLandUse,
   onNextStep,
+  onGoToReforestation,
 }: AreaStepPanelProps) {
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
@@ -186,6 +191,7 @@ export function AreaStepPanel({
   const composition = project?.landUseGrid
     ? summarizeLandUseComposition(project.landUseGrid)
     : [];
+  const diagnostics = computeTerrainDiagnostics(project);
 
   return (
     <div className="space-y-4">
@@ -225,7 +231,7 @@ export function AreaStepPanel({
           <form onSubmit={handleSearchPlace} className="flex gap-1.5">
             <input
               type="text"
-              placeholder="Buscar cidade, bairro ou rio..."
+              placeholder="Cidade, bairro, região ou rio (ex: Rio Itajaí)..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] focus:border-[var(--water-primary)] focus:outline-none"
@@ -296,7 +302,7 @@ export function AreaStepPanel({
             <input
               type="range"
               min={800}
-              max={2800}
+              max={3600}
               step={200}
               value={realTerrainSizeMeters}
               onChange={(e) => onChangeRealTerrainSize(Number(e.target.value))}
@@ -330,8 +336,8 @@ export function AreaStepPanel({
               <Globe2 className="h-4 w-4" />
             )}
             {busyAction === 'real-terrain'
-              ? 'Baixando relevo SRTM e OSM...'
-              : 'Carregar Terreno Real Selecionado'}
+              ? 'Baixando relevo SRTM, OSM e simulando...'
+              : 'Analisar Terreno Real e Ver Onde Alaga'}
           </button>
         </section>
       )}
@@ -685,15 +691,124 @@ export function AreaStepPanel({
             </section>
           )}
 
+          {diagnostics && (
+            <section className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-[var(--text-primary)]">
+                  <AlertTriangle className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                  Diagnóstico e Riscos da Área
+                </h3>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                    diagnostics.susceptibilityLevel === 'Alta'
+                      ? 'bg-red-500/15 text-red-700 dark:text-red-300'
+                      : diagnostics.susceptibilityLevel === 'Moderada'
+                        ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                        : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                  }`}
+                >
+                  Suscetibilidade {diagnostics.susceptibilityLevel}
+                </span>
+              </div>
+
+              <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                {diagnostics.susceptibilitySummary}
+              </p>
+
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-2.5">
+                  <div className="text-[10px] text-[var(--text-secondary)]">Altitude (SRTM)</div>
+                  <div className="mt-0.5 font-mono text-xs font-bold text-[var(--text-primary)]">
+                    {diagnostics.minElevationM.toFixed(0)}–{diagnostics.maxElevationM.toFixed(0)} m
+                  </div>
+                  <div className="text-[10px] text-[var(--text-secondary)]">
+                    Desnível: {diagnostics.reliefDropM.toFixed(0)} m
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-2.5">
+                  <div className="text-[10px] text-[var(--text-secondary)]">Declividade</div>
+                  <div className="mt-0.5 font-mono text-xs font-bold text-[var(--text-primary)]">
+                    Média {diagnostics.meanSlopePercent.toFixed(1)}%
+                  </div>
+                  <div className="text-[10px] text-[var(--text-secondary)]">
+                    Máx: {diagnostics.maxSlopePercent.toFixed(0)}%
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-2.5">
+                  <div className="text-[10px] text-[var(--text-secondary)]">CN Médio / Vegetação</div>
+                  <div className="mt-0.5 font-mono text-xs font-bold text-[var(--text-primary)]">
+                    CN {diagnostics.weightedAverageCn.toFixed(0)}
+                  </div>
+                  <div className="text-[10px] text-[var(--text-secondary)]">
+                    {diagnostics.forestPercent.toFixed(0)}% mata •{' '}
+                    {diagnostics.imperviousPercent.toFixed(0)}% urbano
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-2.5">
+                  <div className="text-[10px] text-[var(--text-secondary)]">Potencial de Restauro</div>
+                  <div className="mt-0.5 font-mono text-xs font-bold text-[var(--forest-primary)]">
+                    {diagnostics.restorableHectares.toFixed(1)} ha
+                  </div>
+                  <div className="text-[10px] text-[var(--text-secondary)]">
+                    {diagnostics.restorablePercent.toFixed(0)}% da área
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-2.5 text-[11px]">
+                <div className="font-semibold text-[var(--text-primary)]">
+                  Hidrografia mapeada ({diagnostics.riverFeatureCount} trechos)
+                </div>
+                {diagnostics.namedRivers.length > 0 ? (
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {diagnostics.namedRivers.map((river) => (
+                      <span
+                        key={river}
+                        className="rounded-full bg-sky-500/12 px-2 py-0.5 text-[10px] font-medium text-sky-800 dark:text-sky-300"
+                      >
+                        {river}
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="mt-0.5 text-[10px] text-[var(--text-secondary)]">
+                    {diagnostics.riverFeatureCount > 0
+                      ? 'Cursos d’água identificados no OpenStreetMap sem nome cadastrado.'
+                      : 'Nenhum curso d’água mapeado neste recorte — o escoamento segue o relevo real (SRTM).'}
+                  </p>
+                )}
+              </div>
+
+              <p className="text-[10px] leading-snug text-[var(--text-secondary)]">
+                Triagem educativa baseada em dados abertos (SRTM + OSM) com parâmetros SCS-CN não
+                calibrados. Não substitui mapeamento oficial de risco ou defesa civil.
+              </p>
+            </section>
+          )}
+
           {isReadyForRain && (
-            <button
-              type="button"
-              onClick={onNextStep}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[var(--forest-primary)] px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-[var(--forest-hover)]"
-            >
-              Configurar Chuva
-              <ArrowRight className="h-4 w-4" />
-            </button>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={onGoToReforestation}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[var(--forest-primary)] px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-[var(--forest-hover)]"
+              >
+                <Trees className="h-4 w-4" />
+                Próximo passo: escolher onde reflorestar
+                <ArrowRight className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={onNextStep}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-4 py-2 text-xs font-semibold text-[var(--text-primary)] transition hover:bg-[var(--bg-muted)]"
+              >
+                <CloudRain className="h-3.5 w-3.5 text-[var(--water-primary)]" />
+                Ajustar volume e duração da chuva
+              </button>
+            </div>
           )}
         </>
       )}

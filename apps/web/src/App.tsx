@@ -352,13 +352,62 @@ export function App() {
     setActiveProject(created);
     setIsPickingRealTerrain(false);
     setLayers((prev) => ({ ...prev, basemap: true }));
-    setSelectedScenarioId(created.rainfallScenarios[0]?.id ?? null);
+    const initialScenarioId = created.rainfallScenarios[0]?.id ?? null;
+    setSelectedScenarioId(initialScenarioId);
     setSelectedRestorationPlanId(null);
     setActiveRun(null);
     setCompareBaselineRunId(null);
     setCompareRestoredRunId(null);
     setPlayhead(0);
     setIsPlaying(false);
+
+    if (initialScenarioId) {
+      stopPolling();
+      setIsSubmittingRun(true);
+      try {
+        const queued = await nascenteApi.enqueueSimulation(created.id, {
+          rainfallScenarioId: initialScenarioId,
+          restorationPlanId: null,
+        });
+        setActiveRun({ ...queued, frames: [] });
+        setIsSubmittingRun(false);
+
+        pollingRef.current = window.setInterval(() => {
+          void (async () => {
+            try {
+              const status = await nascenteApi.getSimulationRun(queued.id, false);
+              if (status.status === 'completed') {
+                stopPolling();
+                const full = await nascenteApi.getSimulationRun(queued.id, true);
+                setActiveRun(full);
+                setCompareBaselineRunId(full.id);
+                setPlayhead(0);
+                setIsPlaying(full.frames.length > 1);
+                const refreshed = await nascenteApi.getProjectDetail(created.id);
+                setActiveProject(refreshed);
+              } else if (status.status === 'failed') {
+                stopPolling();
+                setActiveRun(status);
+              } else {
+                setActiveRun(status);
+              }
+            } catch (pollError) {
+              stopPolling();
+              setGlobalError(
+                pollError instanceof Error
+                  ? pollError.message
+                  : 'Erro ao acompanhar simulação inicial.',
+              );
+            }
+          })();
+        }, 450);
+      } catch (error) {
+        setIsSubmittingRun(false);
+        setGlobalError(
+          error instanceof Error ? error.message : 'Erro ao iniciar simulação automática.',
+        );
+      }
+    }
   };
 
   const handleCreateEmptyProject = async (name: string, description: string) => {
@@ -674,6 +723,10 @@ export function App() {
           onNextStep={() => {
             setIsPickingRealTerrain(false);
             setActiveStep('rain');
+          }}
+          onGoToReforestation={() => {
+            setIsPickingRealTerrain(false);
+            setActiveStep('reforestation');
           }}
         />
       )}
